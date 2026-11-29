@@ -53,16 +53,14 @@ try {
   await page.unroute('**/api/cameras');
   await playback();
 
-  await page.getByRole('button', { name: 'Stop stream', exact: true }).click();
-  await page.getByText('Preview service stopped', { exact: true }).waitFor();
+  // Acquisition controls are exercised with synthetic services by browser-camera-controls.mjs.
+  assert.ok(await page.getByRole('button', { name: 'Start stream', exact: true }).isDisabled());
+  assert.ok(await page.getByRole('button', { name: 'Stop stream', exact: true }).isEnabled());
   assert.equal((await page.request.get('/healthz')).status(), 200);
-  assert.equal((await page.request.get('/api/cameras')).status(), 503);
-  await page.getByRole('button', { name: 'Start stream', exact: true }).click();
-  await playback();
   await page.waitForTimeout(1000);
-  await page.screenshot({ path: '/artifacts/mcs-streamer.png', fullPage: true });
+  await page.screenshot({ path: '/artifacts/mccs-streamer.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log(`PASS: MCS GUI, ${count} decoded camera videos, measured Hz, settings, offline recovery, Stop/Start`);
+  console.log(`PASS: MCCS GUI, ${count} decoded camera videos, measured Hz, settings, offline recovery, acquisition control state`);
   console.log(JSON.stringify(frames));
 } finally {
   await browser.close();

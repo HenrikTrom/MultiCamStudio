@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { startMcs } from '../server/server.mjs';
+import { startMccs } from '../server/server.mjs';
 
 const waitFor = async (check) => {
   const deadline = Date.now() + 12000;
@@ -14,12 +14,12 @@ const waitFor = async (check) => {
   }
 };
 
-test('GUI startup, stream proxy, stop/start, crash recovery and read-only configuration', { timeout: 25000 }, async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), 'mcs-web-'));
+test('GUI startup, camera service calls, preview lifecycle, crash recovery and configuration', { timeout: 25000 }, async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mccs-web-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, 'assets'));
-  await writeFile(join(directory, 'index.html'), '<div id="root">MCS GUI</div>');
-  await writeFile(join(directory, 'assets/main.js'), 'console.log("MCS")');
+  await writeFile(join(directory, 'index.html'), '<div id="root">MCCS GUI</div>');
+  await writeFile(join(directory, 'assets/main.js'), 'console.log("MCCS")');
   const config = join(directory, 'calibration.json');
   await writeFile(config, JSON.stringify({ serial_numbers: ['123'] }));
   const socket = createServer();
@@ -44,12 +44,19 @@ server.listen(Number(process.env.STREAMER_PORT),'127.0.0.1');
 console.log('mock preview ready');
 process.on('SIGTERM', () => {server.closeAllConnections();server.close(() => process.exit(0));});
 `, { mode: 0o755 });
-  const app = await startMcs({ port: 0, streamerPort, executable, config, dist: directory, host: '127.0.0.1' });
+  const cameraControlScript = join(directory, 'camera-control.mjs');
+  await writeFile(cameraControlScript, `
+const args = process.argv.slice(2);
+console.log('camera service args: ' + JSON.stringify(args));
+console.log('Response: {"success":true,"message":"Camera acquisition changed"}');
+`);
+  const app = await startMccs({ port: 0, streamerPort, executable, config, dist: directory, host: '127.0.0.1',
+    python: process.execPath, cameraControlScript, cameraService: '/test/cameras' });
   context.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const get = async (path) => (await fetch(base + path)).json();
   const post = async (path) => fetch(base + path, { method: 'POST' });
-  assert.match(await (await fetch(base)).text(), /MCS GUI/);
+  assert.match(await (await fetch(base)).text(), /MCCS GUI/);
   const asset = await fetch(base + '/assets/main.js');
   assert.match(asset.headers.get('content-type'), /javascript/);
   assert.equal((await fetch(base + '/assets/missing.js')).status, 404);
@@ -62,12 +69,33 @@ process.on('SIGTERM', () => {server.closeAllConnections();server.close(() => pro
   assert.equal((await reader.read()).value[0], 1);
   await reader.cancel();
   assert.deepEqual((await get('/local-api/config')).calibration.serial_numbers, ['123']);
+  assert.equal((await get('/local-api/config')).ros.cameraControlService, '/test/cameras');
   assert.equal((await post('/local-api/recorder/start')).status, 400);
-  assert.equal((await post('/local-api/camera-stream/stop')).status, 200);
+  for (const action of ['stop', 'start']) {
+    const response = await post(`/local-api/camera-stream/${action}`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { requestedRunning: action === 'start' });
+    assert.equal((await get('/healthz')).streaming, true, 'Camera control must preserve preview monitoring');
+    assert.equal((await fetch(base + '/api/cameras')).status, 200);
+  }
+  const controlStatus = await get('/local-api/camera-stream/status');
+  assert.equal(controlStatus.service, '/test/cameras');
+  assert.equal(controlStatus.busy, false);
+  const calls = controlStatus.logs.filter((entry) => entry.message.includes('camera service args:'));
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].message, /"--service","\/test\/cameras","--running","false"/);
+  assert.match(calls[1].message, /"--running","true"/);
+  assert.ok(controlStatus.logs.some((entry) => entry.message.includes('Camera acquisition changed')));
+  await writeFile(cameraControlScript, "console.error('Camera driver unavailable'); process.exit(1);");
+  const rejected = await post('/local-api/camera-stream/start');
+  assert.equal(rejected.status, 502);
+  assert.deepEqual(await rejected.json(), { error: 'Camera driver unavailable' });
+  assert.equal((await get('/healthz')).streaming, true);
+  await app.stop();
   assert.equal((await get('/healthz')).streaming, false);
-  assert.match(await (await fetch(base)).text(), /MCS GUI/);
+  assert.match(await (await fetch(base)).text(), /MCCS GUI/);
   assert.equal((await fetch(base + '/api/cameras')).status, 503);
-  assert.equal((await post('/local-api/camera-stream/start')).status, 200);
+  await app.start();
   assert.equal((await get('/healthz')).streaming, true);
   await fetch(base + '/api/crash');
   await waitFor(async () => (await get('/local-api/camera-stream/status')).logs.some((entry) => entry.message.includes('exited (2)')));

@@ -614,7 +614,7 @@ class RosCameraBank : public rclcpp::Node {
  public:
   RosCameraBank(const std::string& config_file, int bitrate_mbit,
                 const std::string& encoder)
-      : Node("mcs_camera_web_streamer") {
+      : Node("mccs_camera_web_streamer") {
     std::ifstream input(config_file);
     if (!input) throw std::runtime_error("Cannot open calibration settings: " + config_file);
     const auto config = Json::parse(input);
@@ -768,7 +768,7 @@ const char* kPlayerHtml = R"HTML(<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>MCS ROS 2 live view</title>
+  <title>MCCS ROS 2 live view</title>
   <style>
     :root{color-scheme:dark;background:#101316;color:#e9edf0;font:14px system-ui,sans-serif}
     body{margin:0;padding:22px} header{display:flex;align-items:baseline;gap:14px;margin-bottom:14px;flex-wrap:wrap}
@@ -781,7 +781,7 @@ const char* kPlayerHtml = R"HTML(<!doctype html>
   </style>
 </head>
 <body>
-  <header><h1>MCS ROS 2 live view</h1><span id="summary">Connecting…</span></header>
+  <header><h1>MCCS ROS 2 live view</h1><span id="summary">Connecting…</span></header>
   <section class="controls" aria-label="Focus peaking controls">
     <label><input id="peakEnabled" type="checkbox" checked> Focus peaking</label>
     <label>Threshold <input id="peakThreshold" type="range" min="0.02" max="0.40" step="0.01" value="0.14"><output></output></label>

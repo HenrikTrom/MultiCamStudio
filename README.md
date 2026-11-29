@@ -3,6 +3,15 @@
 A browser GUI for viewing ROS 2 Jazzy camera images, recording ROS bags and synchronized PNGs,
 and calibrating multi-camera setups.
 
+![Overview](/content/output.gif)
+
+
+```sh
+git clone https://github.com/HenrikTrom/MultiCamStudio.git
+cd MultiCamStudio
+git submodule update --init --remote --recursive
+```
+
 From a checkout with its submodules initialized:
 
 ```sh
@@ -11,6 +20,8 @@ docker compose up -d
 ```
 
 Open **http://localhost:5173**. This launches the complete GUI and preview service.
+Set `MCCS_LOCALHOST=false` in `.env` for access from other devices at
+`http://<host-ip>:5173`, or `true` for localhost-only access.
 The production image starts prebuilt code; it installs no dependencies and runs no
 application build commands at startup.
 
@@ -18,6 +29,12 @@ For a new host, copy [.env.example](.env.example) to `.env`, set `UID`/`GID` to 
 `id -u` / `id -g`, and match the ROS domain/topic template to your publishers. Keep
 your existing `.env` when updating this checkout. Camera IDs and board settings are
 in [cfg/CameraCalibrationSettings.json](cfg/CameraCalibrationSettings.json).
+
+Every tab shows the topics-online dashboard and camera Start/Stop controls.
+Set `ROS_CAMERA_CONTROL_SERVICE` in `.env` (default `/camera/start_stop`) to your
+`std_srvs/srv/SetBool` camera acquisition service. Start sends `data: true`, Stop
+sends `data: false`, and service output appears in each tab's terminal. Button
+availability follows incoming images; the preview monitor stays running.
 
 - **Streamer:** live RGB8 images, actual online-topic counts, input/preview rates,
   histograms, and focus peaking. Previews are capped at 30 Hz.
@@ -34,7 +51,7 @@ CPU encoding is the default. To use NVIDIA NVENC for previews
 
 ```sh
 docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml up -d --build --force-recreate
-docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mcs-check-gpu
+docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu
 ```
 
 Plain `docker compose up -d` does not load the GPU override. Keep both `-f`

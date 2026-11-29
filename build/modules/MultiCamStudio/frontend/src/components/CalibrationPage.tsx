@@ -4,6 +4,7 @@ import { calibrationCommand, getCalibrationStatus, calibrationGuideUrl, calibrat
   latestCalibrationJsonUrl, makeLog, type CalibrationStatus, type CalibrationStage, type LogEntry } from "../api/backend";
 import LogPanel from "./LogPanel";
 import Calibration3DDialog from "./Calibration3DDialog";
+import { CameraControls } from "./CameraService";
 
 const stages: Array<{ id: CalibrationStage; label: string }> = [
   { id: "capture", label: "Capture" }, { id: "calibrate", label: "Calibrate" }, { id: "validate", label: "Validate" },
@@ -58,7 +59,7 @@ export default function CalibrationPage() {
   const running = busy || status?.running;
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Calibration</h1>
-      <p>Capture synchronized images, solve camera parameters, and validate against live ROS images.</p></div></header>
+      <p>Capture synchronized images, solve camera parameters, and validate against live ROS images.</p></div><CameraControls /></header>
     {(error || connectionError) && <p className="settings-error" role="alert">{error || connectionError}</p>}
     <section className="step-strip surface">
       {stages.map((stage, index) => {

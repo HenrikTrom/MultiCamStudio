@@ -1,6 +1,6 @@
 # MultiCam Control Studio ROS2: installation and everyday use
 
-MCS subscribes to ROS 2 Jazzy camera publishers. It provides a browser interface
+MCCS subscribes to ROS 2 Jazzy camera publishers. It provides a browser interface
 for checking images, recording ROS bags and synchronized PNGs, and calibrating the camera
 setup. Camera acquisition, exposure settings, triggers, and hardware clock
 synchronization are managed by your publishers.
@@ -33,14 +33,18 @@ when updating. Set:
 - `UID` and `GID` to the output of `id -u` and `id -g`, so recordings belong to
   your account.
 - `ROS_DOMAIN_ID` and `ROS_IMAGE_TOPIC_TEMPLATE` to match your publishers.
-- `PORT` if the default GUI port 5173 is occupied.
+- `ROS_CAMERA_CONTROL_SERVICE` to the camera acquisition `std_srvs/srv/SetBool`
+  service (default `/camera/start_stop`).
+- `MCCS_PORT` if the default GUI port 5173 is occupied.
+- `MCCS_LOCALHOST=false` to allow access from other machines on your network,
+  or `true` to restrict the web UI to this machine.
 
 Edit `cfg/CameraCalibrationSettings.json` with the actual camera serial numbers,
 reference camera, and board settings. Topic `{serial}` placeholders are expanded
 using the IDs in `serial_numbers`; camera count changes need no native rebuild.
 
 The checked-in `cfg` and `data` directories are mounted automatically. To use
-other host directories, set `MCS_CONFIG_DIR` and `MCS_DATA_DIR` in `.env`; create
+other host directories, set `MCCS_CONFIG_DIR` and `MCCS_DATA_DIR` in `.env`; create
 those directories first and place the configuration JSON in the config directory.
 The calibration JSON's `savedir` uses the fixed container path
 `/home/docker/workspace/data/logs`, including when the host data directory changes.
@@ -57,7 +61,12 @@ Subsequent builds reuse Docker's cache. Normal startup executes installed
 binaries and prebuilt GUI assets. It does not use GCC, colcon, npm, or a source
 workspace, and it needs no dependency downloads.
 
-Open **http://localhost:5173** or the Docker host's address and configured `PORT`.
+Open **http://localhost:5173** or the Docker host's address and configured `MCCS_PORT`.
+With `MCCS_LOCALHOST=false` (the default), other devices on the same network can
+open `http://<host-ip>:5173`, using the configured port. Set `MCCS_LOCALHOST=true`
+for localhost-only access. Apply a flag change with
+`docker compose up -d --force-recreate`. The flag controls web access; ROS discovery
+continues to use the ROS domain and discovery settings.
 The GUI opens on the Streamer tab and the preview service starts automatically.
 If publishers are not running yet, the GUI stays available and shows offline
 camera topics until images arrive.
@@ -70,19 +79,27 @@ docker compose logs -f
 docker compose down
 ```
 
-Closing a browser tab leaves MCS running. Docker's restart policy restarts the
+Closing a browser tab leaves MCCS running. Docker's restart policy restarts the
 production service after an unexpected exit or host reboot, once Docker is up.
 A deliberate `docker compose down` leaves it stopped.
 
 ## Check camera images
 
-The Streamer header reports how many configured topics are actually delivering
+Every tab's header reports how many configured topics are actually delivering
 images. Each tile shows the topic name, resolution, measured input Hz, measured
 preview Hz, and publisher count. A publisher without received images is not
 counted online. Topics become offline after two seconds without an image.
 
-Preview encoding is limited to 30 Hz; a slower publisher remains slower. Start
-and Stop affect the preview service while the GUI remains available. Use the
+Preview encoding is limited to 30 Hz; a slower publisher remains slower.
+**Start stream** and **Stop stream** in every tab call `ROS_CAMERA_CONTROL_SERVICE`
+with `data: true` and `data: false`, respectively. Service requests, responses,
+and errors appear in each tab's terminal. Start is disabled while any configured
+camera topic is delivering images; Stop is disabled while all are offline.
+Both buttons are disabled during a service call or when monitoring is unavailable.
+The status follows received images, including the two-second offline timeout,
+so it also tracks camera changes made outside MCCS. The preview monitor remains
+running when acquisition stops. Service discovery and response waits are bounded;
+a missing or rejecting service reports an error in the terminal. Use the
 focus-peaking controls, histograms, layout selector, and enlarged view to check
 framing, lighting, and focus.
 
@@ -147,7 +164,7 @@ data/calibration/<session>/
 ```
 
 The GUI checks that all expected PNGs exist before passing `capture/images`
-directly to the calibration solver. `MCS_DATA_DIR` selects the host storage root.
+directly to the calibration solver. `MCCS_DATA_DIR` selects the host storage root.
 Failed or cancelled captures retain earlier complete sets for inspection and do
 not publish a calibration result. Existing capture directories are never reused.
 
@@ -180,9 +197,9 @@ laboratory data. Stop recordings or calibration jobs before updating the service
 A built production image can also be transferred to another machine:
 
 ```sh
-docker save mcs-ros2:jazzy -o mcs-ros2-jazzy.tar
+docker save mccs-ros2:jazzy -o mccs-ros2-jazzy.tar
 # On the destination host, with Compose/config/data directories prepared:
-docker load -i mcs-ros2-jazzy.tar
+docker load -i mccs-ros2-jazzy.tar
 docker compose up -d --no-build
 ```
 
@@ -198,7 +215,7 @@ NVENC HEVC encoding. Docker Compose 2.30 or newer is required for `gpus: all`.
 
 ```sh
 docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml up -d --build --force-recreate
-docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mcs-check-gpu
+docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu
 ```
 
 The GPU override exposes NVIDIA's video driver libraries and explicitly selects
@@ -209,7 +226,7 @@ Plain `docker compose up -d` uses CPU mode;
 the GPU filename is not loaded automatically. Use both `-f` arguments on subsequent
 `up`/recreate commands, including after `.env` changes.
 
-`mcs-check-gpu` opens NVENC and produces HEVC video from a synthetic image through
+`mccs-check-gpu` opens NVENC and produces HEVC video from a synthetic image through
 the real preview encoding path. It needs no publishers and creates no recording.
 A successful `nvidia-smi` or a listing of available FFmpeg encoders alone does not
 prove encoding works. The check exits nonzero on failure and does not fall back
@@ -220,7 +237,7 @@ For eight 2048x1536 cameras, stop previews first to free their encoder sessions,
 then check that resolution and simultaneous channel count:
 
 ```sh
-docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mcs-check-gpu 2048 1536 8
+docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu 2048 1536 8
 ```
 
 This holds all requested encoder sessions open together and checks each produces
@@ -248,8 +265,8 @@ work without NVIDIA or USB device access.
 
 | Symptom | Check |
 | --- | --- |
-| GUI unavailable | `docker compose ps` and `docker compose logs`; open the configured `PORT`, usually 5173. |
-| Bind directory missing | Create the configured `MCS_CONFIG_DIR`/`MCS_DATA_DIR` before starting. |
+| GUI unavailable | `docker compose ps` and `docker compose logs`; open the configured `MCCS_PORT`, usually 5173. |
+| Bind directory missing | Create the configured `MCCS_CONFIG_DIR`/`MCCS_DATA_DIR` before starting. |
 | Permission denied saving data | Match `.env` UID/GID to your account and use a data directory that account can write. |
 | Topics offline | Confirm publisher domain, topic template, `rgb8` encoding, and ROS network discovery. |
 | Publishers visible but images missing | Keep the default UDP transport when publishers use private container IPC. |
@@ -257,12 +274,12 @@ work without NVIDIA or USB device access.
 | Calibration cannot find the board | Keep sufficient common ChArUco corners visible in every view and match the board settings. |
 | Preview unsupported by browser | GPU mode needs HEVC/H.265 MediaSource support; CPU mode needs H.264 support. The error reports the selected codec. |
 | GPU previews fail with 2048x1536 images | Rebuild with the current source to use HEVC NVENC with automatic level selection. Run the probe at the actual resolution and channel count. |
-| NVENC fails or previews have encoder errors | Run `mcs-check-gpu` in GPU mode; check the host driver/toolkit, video capability, GPU support, and available encoder sessions. |
+| NVENC fails or previews have encoder errors | Run `mccs-check-gpu` in GPU mode; check the host driver/toolkit, video capability, GPU support, and available encoder sessions. |
 
 To check the installed runtime artifacts without acquiring cameras:
 
 ```sh
-docker compose exec multicamstudio mcs-check-runtime
+docker compose exec multicamstudio mccs-check-runtime
 ```
 
 Development and detailed technical options are described in

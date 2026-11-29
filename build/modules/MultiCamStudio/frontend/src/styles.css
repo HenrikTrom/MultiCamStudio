@@ -15,6 +15,17 @@
 .focus-toggle input { accent-color: #456c57; }
 .focus-color input { width: 28px; height: 24px; padding: 1px; border: 1px solid #d9ddd7; border-radius: 5px; background: #fff; }
 .stream-controls { display: flex; align-items: center; gap: 7px; }
+.camera-service-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; flex-shrink: 0; }
+.camera-service-controls .header-status { display: flex; }
+.camera-service-controls .service-error { max-width: 320px; text-align: right; }
+.camera-service-controls .secondary-button:disabled { background: #e7eae5; color: #8b918c; border-color: #dfe2dc; opacity: .65; cursor: default; }
+.theme-dark .camera-service-controls .secondary-button:disabled { background: #242b27; color: #777f79; border-color: #343e37; }
+@media (max-width: 1000px) {
+  .page-header { flex-wrap: wrap; gap: 18px; }
+  .camera-service-controls { align-items: flex-start; }
+  .camera-service-controls .header-status { border-left: 0; padding-left: 0; }
+  .camera-service-controls .service-error { text-align: left; }
+}
 .status-pulse.offline { background: #9da39e; box-shadow: none; }
 .camera-frame { cursor: zoom-in; }
 .camera-frame.expanded { position: fixed; inset: 0; z-index: 1200; width: 100vw; height: 100vh; aspect-ratio: auto; padding: 24px; background: #080b09eF; cursor: zoom-out; }

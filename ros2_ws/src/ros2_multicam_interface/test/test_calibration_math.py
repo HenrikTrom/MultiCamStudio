@@ -6,7 +6,7 @@ import sys
 import tempfile
 import cv2
 import numpy as np
-sys.path.insert(0, '/opt/mcs/ros2/lib/ros2_multicam_interface')
+sys.path.insert(0, '/opt/mccs/ros2/lib/ros2_multicam_interface')
 from check_calibration import load_calibration, triangulate_and_reproject, validate
 
 points = np.array([[-120, -70, 1400], [80, -50, 1550], [-60, 90, 1600], [100, 100, 1700]], dtype=float)

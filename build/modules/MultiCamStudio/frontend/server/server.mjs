@@ -1,4 +1,6 @@
 import { createWorkflows } from './workflows.mjs';
+import { createCameraControl } from './camera-control.mjs';
+import { webHost } from './network.mjs';
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -13,12 +15,13 @@ const json = (response, status, body) => {
   response.end(JSON.stringify(body));
 };
 
-export async function startMcs(options = {}) {
+export async function startMccs(options = {}) {
+  const host = options.host ?? webHost();
   const port = options.port ?? Number(process.env.PORT || 5173);
   const streamerPort = options.streamerPort ?? Number(process.env.STREAMER_PORT || 8080);
   if (port === streamerPort) throw new Error('PORT and STREAMER_PORT must be different');
   const executable = options.executable ?? process.env.ROS_STREAMER_EXECUTABLE ??
-    '/opt/mcs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer';
+    '/opt/mccs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer';
   const dist = resolve(options.dist ?? resolve(dirname(fileURLToPath(import.meta.url)), '../dist'));
   const config = options.config ?? process.env.CAMERA_CALIBRATION_FILE ??
     '/home/docker/workspace/cfg/CameraCalibrationSettings.json';
@@ -40,6 +43,7 @@ export async function startMcs(options = {}) {
     if (logs.length > 2000) logs.splice(0, logs.length - 2000);
     (stream === 'stderr' ? process.stderr : process.stdout).write(`[streamer] ${message}\n`);
   };
+  const cameraControl = createCameraControl(options, log);
   const healthy = async () => {
     if (!child || child.exitCode !== null || child.signalCode !== null) return false;
     try {
@@ -56,7 +60,7 @@ export async function startMcs(options = {}) {
     starting = (async () => {
       if (stopping) await stopping;
       if (await healthy()) return;
-      if (closing) throw new Error('MCS is shutting down');
+      if (closing) throw new Error('MCCS is shutting down');
       if (!child) {
         log('stdout', 'Starting ROS 2 preview service');
         const current = spawn(executable, [], {
@@ -112,21 +116,22 @@ export async function startMcs(options = {}) {
       }
       if (path === '/local-api/camera-stream/status' && request.method === 'GET') {
         const after = Number(url.searchParams.get('after') || 0);
-        return json(response, 200, { streaming: await healthy(), logs: logs.filter((entry) => entry.id > after) });
+        return json(response, 200, { streaming: await healthy(), busy: cameraControl.busy,
+          service: cameraControl.service, rosDomainId: process.env.ROS_DOMAIN_ID || '0',
+          logs: logs.filter((entry) => entry.id > after) });
       }
       if (path === '/local-api/camera-stream/start' && request.method === 'POST') {
-        await start();
-        return json(response, 200, { streaming: true });
+        return json(response, 200, await cameraControl.change(true));
       }
       if (path === '/local-api/camera-stream/stop' && request.method === 'POST') {
-        await stop();
-        return json(response, 200, { streaming: false });
+        return json(response, 200, await cameraControl.change(false));
       }
       if (path === '/local-api/config' && request.method === 'GET') {
         const calibration = JSON.parse(await readFile(config, 'utf8'));
         return json(response, 200, { calibration, ros: {
           domain: process.env.ROS_DOMAIN_ID || '0',
           topicTemplate: process.env.ROS_IMAGE_TOPIC_TEMPLATE || '/grasshopper/camera_{serial}/image_raw',
+          cameraControlService: cameraControl.service,
           previewLimit: 30, configFile: config,
         } });
       }
@@ -173,18 +178,19 @@ export async function startMcs(options = {}) {
       if (request.method === 'HEAD') return response.end();
       createReadStream(file).on('error', () => response.destroy()).pipe(response);
     } catch (error) {
-      if (!response.headersSent) json(response, 500, { error: error.message });
+      if (!response.headersSent) json(response, error.statusCode ?? 500, { error: error.message });
       else response.destroy();
     }
   });
   await new Promise((done, reject) => {
     server.once('error', reject);
-    server.listen(port, options.host ?? '0.0.0.0', done);
+    server.listen(port, host, done);
   });
   console.log(`MultiCamStudio GUI: http://localhost:${server.address().port}`);
   void start().catch((error) => log('stderr', error.message));
   return { server, start, stop, close: async () => {
     closing = true;
+    await cameraControl.close();
     await workflows.close();
     await stop();
     server.closeAllConnections();
@@ -193,7 +199,7 @@ export async function startMcs(options = {}) {
 }
 
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
-  const app = await startMcs();
+  const app = await startMccs();
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => {
     await app.close();
     process.exit(0);

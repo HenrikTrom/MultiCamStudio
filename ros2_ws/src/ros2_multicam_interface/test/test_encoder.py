@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--channels', type=int, default=1)
     args = parser.parse_args()
     binary = os.environ.get('STREAMER_EXECUTABLE',
-                            '/opt/mcs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer')
+                            '/opt/mccs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer')
     probe = subprocess.run([binary, '--check-encoder', args.encoder, '2048', '1536', str(args.channels)],
                            capture_output=True, text=True, timeout=30)
     assert probe.returncode == 0, probe.stdout + probe.stderr

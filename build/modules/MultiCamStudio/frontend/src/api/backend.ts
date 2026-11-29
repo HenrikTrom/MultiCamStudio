@@ -21,6 +21,7 @@ export type Camera = {
 export type LogEntry = {
   id: number;
   time: string;
+  timestamp: number;
   level: "info" | "success" | "warning";
   message: string;
 };
@@ -52,9 +53,9 @@ export async function loadCameras(): Promise<Camera[]> {
 
 async function changeCameraStream(action: "start" | "stop") {
   const response = await fetch(`/local-api/camera-stream/${action}`, { method: "POST" });
-  const payload = await response.json() as { streaming?: boolean; error?: string };
-  if (!response.ok) throw new Error(payload.error ?? `Could not ${action} camera streamer`);
-  return Boolean(payload.streaming);
+  const payload = await response.json() as { requestedRunning?: boolean; error?: string };
+  if (!response.ok) throw new Error(payload.error ?? `Could not ${action} cameras`);
+  return Boolean(payload.requestedRunning);
 }
 
 export const startCameraStream = () => changeCameraStream("start");
@@ -92,7 +93,7 @@ export async function getRecorderConfig() {
 export async function getCameraStreamStatus(after = 0) {
   const response = await fetch(`/local-api/camera-stream/status?after=${after}`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Camera stream status returned HTTP ${response.status}`);
-  return response.json() as Promise<{ streaming: boolean; logs: ProcessLogLine[] }>;
+  return response.json() as Promise<{ streaming: boolean; busy: boolean; service: string; rosDomainId: string; logs: ProcessLogLine[] }>;
 }
 
 export async function getRecorderStatus(after = 0) {
@@ -218,7 +219,7 @@ export const makeLog = (
   id: number,
   message: string,
   level: LogEntry["level"] = "info",
-): LogEntry => ({ id, message, level, time: now() });
+): LogEntry => ({ id, message, level, time: now(), timestamp: Date.now() });
 
 export type CalibrationStatus = {
   running: boolean;

@@ -19,10 +19,10 @@ from std_msgs.msg import String
 
 
 def main():
-    script = os.environ.get('ROS_BAG_RECORDER_SCRIPT', '/opt/mcs/ros2/lib/ros2_multicam_interface/record_rosbag.py')
+    script = os.environ.get('ROS_BAG_RECORDER_SCRIPT', '/opt/mccs/ros2/lib/ros2_multicam_interface/record_rosbag.py')
     rclpy.init()
-    node = rclpy.create_node('mcs_bag_test')
-    prefix = '/mcs_bag_test_' + str(os.getpid())
+    node = rclpy.create_node('mccs_bag_test')
+    prefix = '/mccs_bag_test_' + str(os.getpid())
     image_topic, extra_topic, ignored_topic = prefix + '/camera', prefix + '/_selected', prefix + '/ignored'
     image_publisher = node.create_publisher(Image, image_topic, qos_profile_sensor_data)
     extra_publisher = node.create_publisher(String, extra_topic, 10)
@@ -45,7 +45,7 @@ def main():
         discovery = subprocess.check_output([sys.executable, script, '--list-topics'], text=True, timeout=10)
         topics = {topic['name'] for topic in json.loads(discovery)['topics']}
         assert {image_topic, extra_topic, ignored_topic} <= topics, topics
-        with tempfile.TemporaryDirectory(prefix='mcs-rosbag-') as directory:
+        with tempfile.TemporaryDirectory(prefix='mccs-rosbag-') as directory:
             output = Path(directory) / '2026-11-27-16-56-23'
             process = subprocess.Popen([sys.executable, script, '--output', str(output), '--topics', image_topic, extra_topic],
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

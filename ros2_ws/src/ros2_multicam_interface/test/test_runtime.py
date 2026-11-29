@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a source-free production image can start and restart MCS offline.
+"""Verify a source-free production image can start and restart MCCS offline.
 
 Run in the final image with `docker run --network none ...`. No compiler,
 package installation, source checkout, physical cameras or GPU is needed.
@@ -27,13 +27,13 @@ def main():
     for executable in ['gcc', 'g++', 'c++', 'make', 'colcon', 'npm', 'npx']:
         assert shutil.which(executable) is None, executable
     assert not Path('/workspaces/ros2_ws').exists()
-    assert not Path('/opt/mcs/web/node_modules').exists()
-    binaries = [Path('/opt/mcs/ros2/lib/ros2_multicam_interface') / executable for executable in
+    assert not Path('/opt/mccs/web/node_modules').exists()
+    binaries = [Path('/opt/mccs/ros2/lib/ros2_multicam_interface') / executable for executable in
         ['camera_tab_ros2_web_streamer', 'calibration_tab_ros2_image_recorder']]
-    binaries.append(Path('/opt/mcs/calibration/bin/Multi_Camera_Calibration'))
+    binaries.append(Path('/opt/mccs/calibration/bin/Multi_Camera_Calibration'))
     mtimes = {path: path.stat().st_mtime_ns for path in binaries}
-    subprocess.run(['/usr/local/bin/mcs-check-runtime'], check=True)
-    with tempfile.TemporaryDirectory(prefix='mcs-runtime-') as temporary:
+    subprocess.run(['/usr/local/bin/mccs-check-runtime'], check=True)
+    with tempfile.TemporaryDirectory(prefix='mccs-runtime-') as temporary:
         root = Path(temporary)
         data = root / 'data'; data.mkdir()
         config = root / 'settings.json'
@@ -52,10 +52,12 @@ def main():
         def request(path, method='GET', timeout=3):
             req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', method=method)
             return urllib.request.urlopen(req, timeout=timeout)
-        for attempt in range(2):
+        network_probe = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for attempt, localhost in enumerate(['true', 'false']):
+            environment['MCCS_LOCALHOST'] = localhost
             started = time.monotonic()
             with (root / f'start-{attempt}.log').open('w+') as log:
-                process = subprocess.Popen(['/mcs-entrypoint.sh', 'node', '/opt/mcs/web/server/server.mjs'],
+                process = subprocess.Popen(['/mccs-entrypoint.sh', 'node', '/opt/mccs/web/server/server.mjs'],
                     env=environment, stdout=log, stderr=log)
                 try:
                     deadline = time.monotonic() + 15
@@ -71,6 +73,18 @@ def main():
                         time.sleep(0.1)
                     with request('/') as response:
                         assert '<title>MultiCam Control Studio ROS2</title>' in response.read().decode()
+                    network_url = f'http://127.0.0.2:{port}/'
+                    if localhost == 'true':
+                        try:
+                            with network_probe.open(network_url, timeout=1):
+                                pass
+                        except urllib.error.URLError:
+                            pass
+                        else:
+                            raise AssertionError('Localhost-only GUI accepted a connection on another address')
+                    else:
+                        with network_probe.open(network_url, timeout=3) as response:
+                            assert response.status == 200
                     with request('/api/cameras') as response:
                         cameras = json.load(response)
                         assert cameras['configured_cameras'] == 2
@@ -78,13 +92,13 @@ def main():
                         assert all(camera['input_fps'] == camera['stream_fps'] == 0 for camera in cameras['cameras'])
                     with request('/local-api/recorder/config', timeout=10) as response:
                         assert len(json.load(response)['cameras']) == 2
-                    with request('/local-api/camera-stream/stop', 'POST') as response:
-                        assert not json.load(response)['streaming']
-                    with request('/healthz') as response:
-                        assert response.status == 200
-                    with request('/local-api/camera-stream/start', 'POST') as response:
-                        assert json.load(response)['streaming']
-                    print(f'PASS: offline runtime start {attempt + 1}, GUI ready in {time.monotonic() - started:.2f}s', flush=True)
+                    with request('/local-api/camera-stream/status') as response:
+                        status = json.load(response)
+                        assert status['streaming']
+                        assert not status['busy']
+                        assert status['service'] == environment.get('ROS_CAMERA_CONTROL_SERVICE', '/camera/start_stop')
+                    print(f'PASS: offline runtime start {attempt + 1}, MCCS_LOCALHOST={localhost}, '
+                          f'GUI ready in {time.monotonic() - started:.2f}s', flush=True)
                 except BaseException:
                     log.flush(); log.seek(0); print(log.read(), flush=True)
                     raise

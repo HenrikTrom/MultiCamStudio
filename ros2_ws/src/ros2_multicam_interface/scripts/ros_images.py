@@ -22,7 +22,7 @@ def capture_synchronized(settings, timeout=15.0, tolerance_ms=5.0):
         raise ValueError("ROS_IMAGE_TOPIC_TEMPLATE must contain exactly one {serial}")
     context = Context()
     rclpy.init(context=context)
-    node = Node("mcs_calibration_validation", context=context)
+    node = Node("mccs_calibration_validation", context=context)
     executor = SingleThreadedExecutor(context=context)
     executor.add_node(node)
     queues = [deque(maxlen=32) for _ in ids]

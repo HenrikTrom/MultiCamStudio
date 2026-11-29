@@ -27,7 +27,7 @@
 #include <mutex>
 #include <set>
 
-namespace mcs {
+namespace mccs {
 namespace {
 using Json = nlohmann::json;
 using Image = sensor_msgs::msg::Image;
@@ -53,7 +53,7 @@ std::int64_t stamp(const Image& image) {
 class Recorder : public rclcpp::Node {
  public:
   Recorder(Json config, fs::path output, bool calibration, OutputFactory factory)
-      : Node(calibration ? "mcs_calibration_recorder" : "mcs_frame_capture"),
+      : Node(calibration ? "mccs_calibration_recorder" : "mccs_frame_capture"),
         config_(std::move(config)), output_(std::move(output)), calibration_(calibration), factory_(std::move(factory)) {
     ids_ = config_.at("serial_numbers").get<std::vector<std::string>>();
     std::set<std::string> unique;
@@ -268,18 +268,18 @@ int run_recorder(int argc, char** argv, bool calibration, OutputFactory factory)
   rclcpp::shutdown();
   return result;
 }
-} // namespace mcs
+} // namespace mccs
 
 namespace {
 namespace fs = std::filesystem;
 
-class PngCapture final : public mcs::CaptureOutput {
+class PngCapture final : public mccs::CaptureOutput {
  public:
   PngCapture(const fs::path& directory, bool frame) : images_(frame ? directory : directory / "images"), frame_(frame) {
     if (!frame && !fs::create_directory(images_)) throw std::runtime_error("Calibration image directory already exists");
   }
   void open(const std::vector<std::string>& serials) override { serials_ = serials; }
-  void write(const mcs::ImageBatch& batch, std::uint64_t frame_index) override {
+  void write(const mccs::ImageBatch& batch, std::uint64_t frame_index) override {
     if (batch.size() != serials_.size()) throw std::runtime_error("Incomplete calibration image set");
     std::vector<fs::path> temporary, destinations, published;
     try {
@@ -322,7 +322,7 @@ class PngCapture final : public mcs::CaptureOutput {
 
 int main(int argc, char** argv) {
   const bool frame = argc > 1 && std::string(argv[1]) == "--frame";
-  return mcs::run_recorder(frame ? argc - 1 : argc, frame ? argv + 1 : argv, !frame, [frame](const fs::path& directory) {
+  return mccs::run_recorder(frame ? argc - 1 : argc, frame ? argv + 1 : argv, !frame, [frame](const fs::path& directory) {
     return std::make_unique<PngCapture>(directory, frame);
   });
 }

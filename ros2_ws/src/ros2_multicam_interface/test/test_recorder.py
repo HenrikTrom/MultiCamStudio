@@ -14,14 +14,14 @@ import rclpy
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 
-BIN = Path('/opt/mcs/ros2/lib/ros2_multicam_interface')
+BIN = Path('/opt/mccs/ros2/lib/ros2_multicam_interface')
 IDS = ['101', '202', '303']
 
 
 def run_case(root, name, *, calibration=True, mismatch=False, zero=False, unsynchronized=False,
              manual_stop=False, stall=False, odd=False):
-    prefix = f'/mcs_record_test_{os.getpid()}/{name}/camera_'
-    node = rclpy.create_node('mcs_record_test_' + name)
+    prefix = f'/mccs_record_test_{os.getpid()}/{name}/camera_'
+    node = rclpy.create_node('mccs_record_test_' + name)
     publishers = [node.create_publisher(Image, prefix + sn, qos_profile_sensor_data) for sn in IDS]
     stop = threading.Event()
     missing = threading.Event()
@@ -111,7 +111,7 @@ def run_case(root, name, *, calibration=True, mismatch=False, zero=False, unsync
 def main():
     rclpy.init()
     try:
-        with tempfile.TemporaryDirectory(prefix='mcs-recorder-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='mccs-recorder-') as temporary:
             root = Path(temporary)
             for name, options in [('capture', {}), ('capture_odd', {'odd': True}),
                     ('resolution', {'mismatch': True}), ('zero', {'zero': True}),

@@ -1,6 +1,6 @@
 # MultiCamStudio ROS 2 setup
 
-The default container launches the MCS web GUI and the ROS 2 Jazzy image preview
+The default container launches the MCCS web GUI and the ROS 2 Jazzy image preview
 service together. The Streamer tab shows live images and topic statistics. The Record tab saves
 ROS bags and synchronized PNGs, and Calibration provides capture, solving, and live ROS
 validation. `multi-camera-calib` is unchanged.
@@ -14,11 +14,16 @@ docker compose build
 docker compose up -d
 ```
 
-Open **http://localhost:5173** (or the Docker host's address). `PORT` in `.env`
+Open **http://localhost:5173** (or the Docker host's address). `MCCS_PORT` in `.env`
 controls the GUI port. The internal `STREAMER_PORT` defaults to 8080 and must be
-different from `PORT`; browsers use the GUI port for both the app and streams.
-The preview service starts automatically. Its Start/Stop controls leave the GUI
-running. Unexpected preview-process exits trigger automatic restart.
+different from `MCCS_PORT`; browsers use the GUI port for both the app and streams.
+`MCCS_LOCALHOST=false` (the default) binds the GUI to all IPv4 interfaces, allowing
+other devices on the network to open `http://<host-ip>:5173`. Set it to `true` to
+bind only to `127.0.0.1`. This applies to both production and development; the
+development API and internal preview server use loopback behind the GUI proxy.
+ROS discovery is configured separately.
+The preview service starts automatically and stays running while camera acquisition
+is stopped. Unexpected preview-process exits trigger automatic restart.
 
 After code changes, use `docker compose up -d --build`. After configuration
 changes, use `docker compose up -d --force-recreate`. Check the service with
@@ -31,18 +36,21 @@ camera publishers are absent or the preview process fails to initialize.
 
 ## Camera connection settings
 
-Camera publishers run separately. MCS subscribes; it does not configure, trigger,
-or start cameras. Camera IDs and order come from
+Camera publishers run separately. MCCS subscribes and can start/stop acquisition
+through their `std_srvs/srv/SetBool` service; camera configuration and hardware
+triggers stay with the publishers. Camera IDs and order come from
 `cfg/CameraCalibrationSettings.json` → `serial_numbers`. ROS connections are set
 in `.env`:
 
 ```dotenv
-PORT=5173
+MCCS_PORT=5173
+MCCS_LOCALHOST=false
 ROS_DOMAIN_ID=97
 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 ROS_IMAGE_TOPIC_TEMPLATE=/grasshopper/camera_{serial}/image_raw
+ROS_CAMERA_CONTROL_SERVICE=/camera/start_stop
 STREAMER_PORT=8080
 STREAMER_BITRATE_MBIT=4
 STREAMER_ENCODER=libx264
@@ -63,6 +71,17 @@ with private container IPC can deliver images. When all participants share host
 IPC and compatible user permissions, `FASTDDS_BUILTIN_TRANSPORTS=DEFAULT` enables
 shared memory. See the [Fast DDS Docker requirements](https://fast-dds.docs.eprosima.com/en/v2.14.7/docker/shm_docker.html).
 The ROS domain must match the publishers. `rmw_cyclonedds_cpp` is also installed.
+
+Every tab exposes the same topics-online dashboard and Start/Stop buttons.
+`POST /local-api/camera-stream/start` calls `ROS_CAMERA_CONTROL_SERVICE` with
+`data: true`; `/stop` uses `data: false`. These routes control acquisition,
+while preview-process management remains internal to the server. The client waits
+up to 10 seconds for discovery and another 10 seconds for the response, reports
+`success` and `message`, and fails on rejection or timeout. Concurrent calls are
+rejected with HTTP 409. `/local-api/camera-stream/status` includes preview health
+(`streaming`), service name (`service`), request state (`busy`), and incremental
+stdout/stderr logs. All tab terminals include those logs. Buttons use actual
+image liveness: any online camera disables Start; zero online cameras disables Stop.
 
 ## Streamer tab and statistics
 
@@ -106,7 +125,7 @@ For NVIDIA acceleration with NVIDIA Container Toolkit installed:
 
 ```sh
 docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml up -d --build --force-recreate
-docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mcs-check-gpu
+docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu
 ```
 
 The GPU override exposes the video driver and selects `hevc_nvenc` explicitly for
@@ -117,12 +136,12 @@ recreating the service. Use `GPU_STREAMER_ENCODER` to override the preview choic
 in GPU mode. ROS bag and PNG recording require no video encoder.
 CPU throughput depends on camera count and resolution.
 
-`mcs-check-gpu` encodes synthetic 1280x720 RGB through the preview's real HEVC/fMP4
+`mccs-check-gpu` encodes synthetic 1280x720 RGB through the preview's real HEVC/fMP4
 path without initializing ROS discovery or accessing cameras. The native command
 is `camera_tab_ros2_web_streamer --check-encoder [hevc_nvenc|libx264|auto] [width height channels]`, with
 `hevc_nvenc` as the probe default. Explicit `hevc_nvenc` never falls back to CPU;
 only `auto` permits fallback. No FFmpeg CLI or compiler is needed in production.
-After stopping active previews, use `mcs-check-gpu 2048 1536 8` to test eight
+After stopping active previews, use `mccs-check-gpu 2048 1536 8` to test eight
 simultaneous sessions at that resolution. The check reports the actual encoder
 and browser codec for each channel. It does not benchmark sustained frame rate.
 The regression script `test/test_encoder.py` checks 2048x1536 with CPU encoding;
@@ -210,7 +229,7 @@ PNG files stop the capture stage; there is no FFmpeg extraction stage.
 For standalone capture, in a container shell with the ROS environment sourced:
 
 ```sh
-/opt/mcs/ros2/lib/ros2_multicam_interface/calibration_tab_ros2_image_recorder \
+/opt/mccs/ros2/lib/ros2_multicam_interface/calibration_tab_ros2_image_recorder \
   /home/docker/workspace/cfg/CameraCalibrationSettings.json \
   /home/docker/workspace/data/calibration/manual-capture
 ```
@@ -240,8 +259,8 @@ Copy calibration actions use the latest published result.
 The validation script can also run directly inside the container:
 
 ```sh
-/opt/mcs/python/bin/python3 \
-  /opt/mcs/ros2/lib/ros2_multicam_interface/check_calibration.py \
+/opt/mccs/python/bin/python3 \
+  /opt/mccs/ros2/lib/ros2_multicam_interface/check_calibration.py \
   "$CAMERA_CALIBRATION_FILE" /tmp/validation \
   --calibration-file /home/docker/workspace/data/logs/Calibration1024x768.json
 ```
@@ -250,13 +269,13 @@ The validation script can also run directly inside the container:
 
 | Endpoint | Behavior |
 | --- | --- |
-| `GET /` | MCS React GUI |
+| `GET /` | MCCS React GUI |
 | `GET /healthz` | GUI health and preview-service availability |
 | `GET /api/cameras` | Configured/online/preview counts and per-camera statistics |
 | `GET /api/cameras/<index>/stream` | Framed HEVC or H.264/fMP4; 503 before encoder readiness |
-| `GET /local-api/camera-stream/status?after=<log-id>` | Preview-process status and bounded logs |
-| `POST /local-api/camera-stream/start` | Start preview service |
-| `POST /local-api/camera-stream/stop` | Stop preview service without stopping GUI |
+| `GET /local-api/camera-stream/status?after=<log-id>` | Preview health, camera service name/busy state, and bounded logs |
+| `POST /local-api/camera-stream/start` | Call camera acquisition SetBool service with `data: true` |
+| `POST /local-api/camera-stream/stop` | Call camera acquisition SetBool service with `data: false` |
 | `GET /local-api/config` | Read-only ROS and calibration configuration |
 | `GET /local-api/recorder/config` | Discovered topics, camera defaults, storage, timestamp/time zone |
 | `GET /local-api/recorder/status?after=<log-id>` | Recording state, progress, errors, logs |
@@ -287,16 +306,22 @@ compiler-equipped ROS base image. The runtime has no GCC, make, colcon, npm, or
 frontend `node_modules`; ROS core retains its packaged CMake dependency. C++
 source/workspaces are not copied or mounted into the production image. The
 Python dependencies and all application binaries are installed during image
-construction. `mcs-check-runtime` checks their presence, shared libraries, imports,
+construction. `mccs-check-runtime` checks their presence, shared libraries, imports,
 and compiler/build-runner separation as part of the image build.
 
 Only configuration and data directories are mounted in production. Their host
-locations can be changed through `MCS_CONFIG_DIR` and `MCS_DATA_DIR`. Compose
+locations can be changed through `MCCS_CONFIG_DIR` and `MCCS_DATA_DIR`. Compose
 requires those directories to exist and never silently creates root-owned bind
 paths. Runtime data ownership follows the `.env` UID/GID settings. `.env.example`
 contains only the current ROS settings; obsolete direct-camera variables are not
 used. The packaged configuration also allows the image to launch without a
 source checkout when run directly with Docker.
+
+Production and development containers run as the configured non-root UID/GID,
+drop all Linux capabilities, and enable `no-new-privileges` to prevent gaining
+privileges through setuid programs or file capabilities. Root is used only during
+image construction to install dependencies; the application needs only write
+access to its data directory (and mounted source directories in development).
 
 Normal use remains:
 
@@ -330,12 +355,12 @@ docker compose -f docker-compose.yaml -f docker-compose.devel.yaml restart
 ```
 
 The ROS workspace is mounted at `/workspaces/ros2_ws`; frontend/API source is
-mounted at `/workspaces/mcs-web`. Development build products use separate
+mounted at `/workspaces/mccs-web`. Development build products use separate
 `build/devel`, `install/devel`, and `log/devel` paths, preserving other local ROS
 build layouts. `node_modules`, frontend `dist`, and generated ROS directories are
 ignored by Git and excluded from Docker's source context.
 
-The development GUI uses `PORT` (5173); its API uses `MCS_API_PORT` (5175), and the
+The development GUI uses `PORT` (5173); its API uses `MCCS_API_PORT` (5175), and the
 ROS streamer uses `STREAMER_PORT` (8080). Vite proxies API/health requests, so
 browsers still use one GUI origin. If running production and development
 side-by-side, give all three ports distinct unused values and use a separate
@@ -368,23 +393,38 @@ Synthetic ROS images verify rates, input validation, real HEVC/H.264 decoding, p
 RGB rows, publisher-vs-image liveness, offline timeouts, and recovery:
 
 ```sh
-docker build -f build/Dockerfile --target builder -t mcs-ros2-test:jazzy .
+docker build -f build/Dockerfile --target builder -t mccs-ros2-test:jazzy .
 docker run --rm -e ROS_DOMAIN_ID=123 \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
-  mcs-ros2-test:jazzy python3 /tests/test_streamer.py
+  mccs-ros2-test:jazzy python3 /tests/test_streamer.py
 ```
 
 Production web-server tests cover static assets, stream proxying, configuration,
-preview Stop/Start, and crash recovery:
+camera service calls/failures, preview lifecycle, and crash recovery:
 
 ```sh
-docker build -f build/Dockerfile --target frontend-builder -t mcs-web-test .
-docker run --rm mcs-web-test npm test
+docker build -f build/Dockerfile --target frontend-builder -t mccs-web-test .
+docker run --rm mccs-web-test npm test
 ```
+
+The real camera-service client is tested with a synthetic SetBool server in an
+isolated ROS domain (no physical cameras are controlled):
+
+```sh
+docker run --rm --network none -e ROS_DOMAIN_ID=133 \
+  -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
+  mccs-ros2:jazzy python3 /tests/test_camera_control.py
+```
+
+`frontend/tests/browser-camera-controls.mjs` uses Playwright/Chrome and built
+frontend assets at `MCCS_TEST_DIST` (default `/app-dist`), with a writable
+`/artifacts` directory. It serves the GUI with synthetic APIs and checks every tab's
+controls, state changes, service output, pending requests across navigation,
+rejection, monitoring recovery, and mobile layout.
 
 `frontend/tests/browser-smoke.mjs` runs with Playwright 1.56.1 and Google Chrome
 installed (the default browser channel is `chrome`) in a separate test environment. It checks real video decoding,
-measured rates, missing-feed recovery, Settings, and preview Stop/Start. Set
+measured rates, missing-feed recovery, and Settings. Set
 `BASE_URL` to the running GUI and provide a writable `/artifacts` directory for
 the screenshot. These browser tests require camera publishers with valid images.
 
@@ -396,19 +436,19 @@ leave physical camera control and existing calibration outputs untouched:
 ```sh
 docker run --rm -e ROS_DOMAIN_ID=125 \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
-  mcs-ros2:jazzy /opt/mcs/python/bin/python3 /tests/test_rosbag.py
+  mccs-ros2:jazzy /opt/mccs/python/bin/python3 /tests/test_rosbag.py
 
 docker run --rm -e ROS_DOMAIN_ID=126 \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
-  mcs-ros2:jazzy /opt/mcs/python/bin/python3 /tests/test_recorder.py
+  mccs-ros2:jazzy /opt/mccs/python/bin/python3 /tests/test_recorder.py
 
 docker run --rm \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
-  mcs-ros2:jazzy /opt/mcs/python/bin/python3 /tests/test_calibration_math.py
+  mccs-ros2:jazzy /opt/mccs/python/bin/python3 /tests/test_calibration_math.py
 
 docker run --rm -e ROS_DOMAIN_ID=127 \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
-  mcs-ros2:jazzy /opt/mcs/python/bin/python3 /tests/test_calibration_pipeline.py
+  mccs-ros2:jazzy /opt/mccs/python/bin/python3 /tests/test_calibration_pipeline.py
 ```
 
 The last test exercises the actual native solver and live ROS validation end to
@@ -426,11 +466,11 @@ application source mount (only the test runner is mounted):
 ```sh
 docker run --rm --network none \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
-  mcs-ros2:jazzy /opt/mcs/python/bin/python3 /tests/test_runtime.py
+  mccs-ros2:jazzy /opt/mccs/python/bin/python3 /tests/test_runtime.py
 ```
 
 It checks runtime artifacts, absence of native compilers/application build
-runners, two consecutive offline GUI starts, preview Stop/Start, graceful
+runners, two consecutive offline GUI starts, persistent preview monitoring, graceful
 shutdown, and unchanged binary timestamps. The production image also runs
-`mcs-check-runtime` during construction; it can be rerun with
-`docker compose exec multicamstudio mcs-check-runtime`.
+`mccs-check-runtime` during construction; it can be rerun with
+`docker compose exec multicamstudio mccs-check-runtime`.

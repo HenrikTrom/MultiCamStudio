@@ -60,7 +60,7 @@ try {
   assert.equal(stopped.recording, false);
   assert.equal(stopped.error, '');
   assert.ok(stopped.progress.message_count > 3);
-  await page.screenshot({ path: '/artifacts/mcs-ros2-record.png', fullPage: true });
+  await page.screenshot({ path: '/artifacts/mccs-ros2-record.png', fullPage: true });
   await page.getByRole('button', { name: 'Calibration', exact: true }).click();
   await page.getByRole('heading', { name: 'Calibration', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Run calibration', exact: true }).waitFor();
@@ -71,7 +71,7 @@ try {
     await page.getByRole('heading', { name: 'Camera field of view', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Close 3D view', exact: true }).click();
   }
-  await page.screenshot({ path: '/artifacts/mcs-ros2-calibration.png', fullPage: true });
+  await page.screenshot({ path: '/artifacts/mccs-ros2-calibration.png', fullPage: true });
   assert.deepEqual(errors, []);
   console.log('PASS: ROS2 branding, ROS bag Start/Stop, concurrent PNG frame, calibration controls/guide/3D view');
   console.log(JSON.stringify({ outputDirectory: stopped.session.outputDirectory, messages: stopped.progress.message_count, frameDirectory: captured.frameSession.outputDirectory }));

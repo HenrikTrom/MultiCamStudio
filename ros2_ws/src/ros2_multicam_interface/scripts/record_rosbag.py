@@ -27,7 +27,7 @@ def event(kind, **values):
 def list_topics():
     import rclpy
     rclpy.init()
-    node = rclpy.create_node('mcs_topic_menu_' + str(os.getpid()))
+    node = rclpy.create_node('mccs_topic_menu_' + str(os.getpid()))
     try:
         # Allow a full DDS discovery announcement interval, including existing
         # publishers that did not answer our initial announcement.

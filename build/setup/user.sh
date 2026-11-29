@@ -8,7 +8,6 @@ useradd \
     --home-dir /home/docker \
     --shell /bin/bash \
     --gid docker \
-    --groups sudo \
     --uid 1000 \
     docker
 

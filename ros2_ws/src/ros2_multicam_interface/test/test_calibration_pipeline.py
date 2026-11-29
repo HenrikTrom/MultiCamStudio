@@ -20,9 +20,9 @@ from sensor_msgs.msg import Image
 
 def main():
     rclpy.init()
-    node = rclpy.create_node('mcs_calibration_pipeline_test')
+    node = rclpy.create_node('mccs_calibration_pipeline_test')
     ids = ['101', '202']
-    prefix = f'/mcs_calibration_test_{os.getpid()}/camera_'
+    prefix = f'/mccs_calibration_test_{os.getpid()}/camera_'
     publishers = [node.create_publisher(Image, prefix + sn, qos_profile_sensor_data) for sn in ids]
     dictionary = cv2.aruco.getPredefinedDictionary(0)
     board = cv2.aruco.CharucoBoard((11, 7), 80, 60, dictionary)
@@ -71,7 +71,7 @@ def main():
             sequence += 1
             stop.wait(1 / 30)
     worker = threading.Thread(target=publish)
-    with tempfile.TemporaryDirectory(prefix='mcs-calibration-e2e-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='mccs-calibration-e2e-') as temporary:
         root = Path(temporary)
         data = root / 'data'; data.mkdir()
         config = root / 'settings.json'
@@ -85,7 +85,7 @@ def main():
             'CALIBRATION_CAPTURE_FRAMES': '18', 'CALIBRATION_CAPTURE_INTERVAL_MS': '200',
             'RECORD_SYNC_TOLERANCE_MS': '3', 'RECORD_START_TIMEOUT_SEC': '10'}
         with (root / 'server.log').open('w+') as log:
-            process = subprocess.Popen(['node', os.environ.get('MCS_SERVER_SCRIPT', '/opt/mcs/web/server/server.mjs')],
+            process = subprocess.Popen(['node', os.environ.get('MCCS_SERVER_SCRIPT', '/opt/mccs/web/server/server.mjs')],
                                        env=environment, stdout=log, stderr=log)
             worker.start()
             def call(path, values=None):

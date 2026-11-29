@@ -4,14 +4,14 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { startMcs } from '../server/server.mjs';
+import { startMccs } from '../server/server.mjs';
 import { timestampName } from '../server/timestamps.mjs';
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // Exercise the production HTTP workflow with process-boundary fixtures. Real
 // image matching, bag storage and calibration mathematics have separate ROS tests.
 test('recording lifecycle and calibration publication, failure, exclusivity, cancellation', { timeout: 30000 }, async (context) => {
-  const root = await mkdtemp(join(tmpdir(), 'mcs-workflows-'));
+  const root = await mkdtemp(join(tmpdir(), 'mccs-workflows-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const data = join(root, 'data'); await mkdir(data);
   const configPath = join(root, 'settings.json');
@@ -20,7 +20,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     charuco_params_marker_border_pixel: 1, charuco_params_border_size: 1,
     charuco_params_square_size: 80, charuco_params_marker_to_square_ratio: 0.75 };
   await writeFile(configPath, JSON.stringify(config));
-  await writeFile(join(root, 'index.html'), 'MCS ROS2');
+  await writeFile(join(root, 'index.html'), 'MCCS ROS2');
   const mock = async (name, code) => {
     const path = join(root, name + '.mjs');
     await writeFile(path, `#!${process.execPath}\n` + code, { mode: 0o755 });
@@ -63,7 +63,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   const streamerPort = socket.address().port; await new Promise((done) => socket.close(done));
   let clock = 0;
   let frozenClock = null;
-  const app = await startMcs({ port: 0, streamerPort, executable: preview, config: configPath, dist: root,
+  const app = await startMccs({ port: 0, streamerPort, executable: preview, config: configPath, dist: root,
     dataRoot: data, bagRecorder: recorder, captureExecutable: capture, calibratorExecutable: calibrator,
     now: () => frozenClock ?? new Date(1795794000000 + clock++ * 1000),
     topicDiscovery: async () => [{ name: '/imu', types: ['sensor_msgs/msg/Imu'] }],

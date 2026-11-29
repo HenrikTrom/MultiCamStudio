@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test with synthetic ROS images, HTTP records, and FFmpeg decoding.
 
-Run inside the development image with the installed runtime mounted at /opt/mcs/ros2.
+Run inside the development image with the installed runtime mounted at /opt/mccs/ros2.
 No physical cameras or GPU are needed. See ros2_ws/README.md.
 """
 import concurrent.futures
@@ -25,7 +25,7 @@ from sensor_msgs.msg import Image
 
 
 EXECUTABLE = os.environ.get(
-    "STREAMER_EXECUTABLE", "/opt/mcs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer"
+    "STREAMER_EXECUTABLE", "/opt/mccs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer"
 )
 
 
@@ -76,8 +76,8 @@ def capture(port, index, duration=2.5):
 
 def run():
     rclpy.init()
-    node = rclpy.create_node("mcs_streamer_test")
-    topic_base = f"/mcs_test_{os.getpid()}/camera_"
+    node = rclpy.create_node("mccs_streamer_test")
+    topic_base = f"/mccs_test_{os.getpid()}/camera_"
     publishers = [
         node.create_publisher(Image, topic_base + "19037266/image_raw", qos_profile_sensor_data),
         node.create_publisher(Image, topic_base + "19246521/image_raw", QoSProfile(
@@ -113,7 +113,7 @@ def run():
             count += 1
             stop.wait(0.001)
 
-    with tempfile.TemporaryDirectory(prefix="mcs-test-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="mccs-test-") as temporary:
         folder = Path(temporary)
         config = folder / "calibration.json"
         config.write_text(json.dumps({"serial_numbers": ["19037266", "19246521", "20174578", "19338645"]}))

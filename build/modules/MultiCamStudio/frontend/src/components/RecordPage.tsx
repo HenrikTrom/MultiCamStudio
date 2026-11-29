@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Camera, CircleStop, Folder, HardDrive, ListChecks } from "lucide-react";
 import { getRecorderConfig, getRecorderStatus, makeLog, recordFrame, startRecorder, stopRecorder, type LogEntry } from "../api/backend";
 import LogPanel from "./LogPanel";
+import { CameraControls } from "./CameraService";
 
 const duration = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 export default function RecordPage({ recording, onRecordingChange }: {
@@ -73,7 +74,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
   const calibrationRunning = Boolean(status?.calibrationRunning);
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">ROS data capture</p><h1>Record</h1>
-      <p>Record selected topics in a ROS bag, or save one synchronized camera frame set.</p></div></header>
+      <p>Record selected topics in a ROS bag, or save one synchronized camera frame set.</p></div><CameraControls /></header>
     {(error || connectionError || status?.error || status?.frameError) && <p className="settings-error" role="alert">{error || connectionError || status?.error || status?.frameError}</p>}
     {calibrationRunning && <p className="recorder-note">Finish or cancel calibration before recording.</p>}
     <section className={recording ? "record-hero surface active" : "record-hero surface"}>

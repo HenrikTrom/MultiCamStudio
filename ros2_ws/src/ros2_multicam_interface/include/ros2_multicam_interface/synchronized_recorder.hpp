@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace mcs {
+namespace mccs {
 using ImageBatch = std::vector<sensor_msgs::msg::Image::ConstSharedPtr>;
 
 // Timestamp matching shared by calibration PNG sets and one-shot frame capture.

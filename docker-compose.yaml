@@ -1,6 +1,6 @@
 services:
   multicamstudio:
-    image: mcs-ros2:${ROS_DISTRO:-jazzy}
+    image: mccs-ros2:${ROS_DISTRO:-jazzy}
     pull_policy: never
     build:
       context: .
@@ -13,6 +13,10 @@ services:
     ipc: host
     init: true
     user: "${UID:-1000}:${GID:-1000}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     environment:
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
@@ -21,8 +25,10 @@ services:
       # UDP also works with publishers in containers using private IPC namespaces.
       FASTDDS_BUILTIN_TRANSPORTS: ${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
       ROS_IMAGE_TOPIC_TEMPLATE: ${ROS_IMAGE_TOPIC_TEMPLATE:-}
+      ROS_CAMERA_CONTROL_SERVICE: ${ROS_CAMERA_CONTROL_SERVICE:-/camera/start_stop}
       CAMERA_CALIBRATION_FILE: /home/docker/workspace/cfg/CameraCalibrationSettings.json
-      PORT: ${PORT:-5173}
+      PORT: ${MCCS_PORT:-5173}
+      MCCS_LOCALHOST: ${MCCS_LOCALHOST:-false}
       STREAMER_PORT: ${STREAMER_PORT:-8080}
       STREAMER_BITRATE_MBIT: ${STREAMER_BITRATE_MBIT:-4}
       CALIBRATION_DATA: /home/docker/workspace/data
@@ -36,13 +42,13 @@ services:
       STREAMER_ENCODER: ${STREAMER_ENCODER:-libx264}
     volumes:
       - type: bind
-        source: ${MCS_CONFIG_DIR:-./cfg}
+        source: ${MCCS_CONFIG_DIR:-./cfg}
         target: /home/docker/workspace/cfg
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${MCS_DATA_DIR:-./data}
+        source: ${MCCS_DATA_DIR:-./data}
         target: /home/docker/workspace/data
         bind:
           create_host_path: false

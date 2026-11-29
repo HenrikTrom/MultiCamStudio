@@ -7,7 +7,7 @@ import { dirname, relative, resolve, sep, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
-const binaryRoot = '/opt/mcs/ros2/lib/ros2_multicam_interface';
+const binaryRoot = '/opt/mccs/ros2/lib/ros2_multicam_interface';
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 const execute = promisify(execFile);
 const exists = (path) => access(path).then(() => true, () => false);
@@ -84,8 +84,8 @@ export function createWorkflows(options) {
   const dataRoot = resolve(options.dataRoot ?? process.env.CALIBRATION_DATA ?? '/home/docker/workspace/data');
   const bagRecorder = options.bagRecorder ?? process.env.ROS_BAG_RECORDER_SCRIPT ?? `${binaryRoot}/record_rosbag.py`;
   const captureExecutable = options.captureExecutable ?? process.env.ROS_CALIBRATION_RECORDER_EXECUTABLE ?? `${binaryRoot}/calibration_tab_ros2_image_recorder`;
-  const calibratorExecutable = options.calibratorExecutable ?? '/opt/mcs/calibration/bin/Multi_Camera_Calibration';
-  const python = options.python ?? process.env.MCS_PYTHON_EXECUTABLE ?? '/opt/mcs/python/bin/python3';
+  const calibratorExecutable = options.calibratorExecutable ?? '/opt/mccs/calibration/bin/Multi_Camera_Calibration';
+  const python = options.python ?? process.env.MCCS_PYTHON_EXECUTABLE ?? '/opt/mccs/python/bin/python3';
   const validator = options.validator ?? process.env.ROS_CALIBRATION_CHECK_SCRIPT ?? `${binaryRoot}/check_calibration.py`;
   let active = null;
   let closing = false;
@@ -229,7 +229,7 @@ export function createWorkflows(options) {
     return { name, saveDirectory, outputDirectory };
   }
   async function startRecording(request) {
-    if (closing) throw new Error('MCS is shutting down');
+    if (closing) throw new Error('MCCS is shutting down');
     if (active) throw new Error('Stop the current recording or calibration first');
     active = 'recording'; recorderStarting = true; recordCancelled = false; recorderError = ''; recorderReady = false;
     recorderLogs.length = 0; recorderProgress = null;
@@ -274,7 +274,7 @@ export function createWorkflows(options) {
     return stoppingRecorder;
   }
   async function recordFrame(request) {
-    if (closing) throw new Error('MCS is shutting down');
+    if (closing) throw new Error('MCCS is shutting down');
     if (active === 'calibration' || frameProcess || frameStarting) throw new Error('A frame capture or calibration is already running');
     frameStarting = true; frameError = '';
     let snapshot;
@@ -285,7 +285,7 @@ export function createWorkflows(options) {
       const settingsDirectory = await writableDirectory(join(dataRoot, '.session-settings'));
       snapshot = join(settingsDirectory, randomUUID() + '.json');
       await atomicJson(snapshot, config);
-      if (closing) throw new Error('MCS is shutting down');
+      if (closing) throw new Error('MCCS is shutting down');
       const current = launch(captureExecutable, ['--frame', snapshot, session.outputDirectory], {}, recorderLogs);
       frameProcess = current;
       const result = await current.done;
@@ -320,7 +320,7 @@ export function createWorkflows(options) {
   }
   async function startCalibration(quick) {
     await initialized;
-    if (closing) throw new Error('MCS is shutting down');
+    if (closing) throw new Error('MCCS is shutting down');
     if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
     active = 'calibration'; cancelled = false;
     calibration = { running: true, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
@@ -453,7 +453,7 @@ export function createWorkflows(options) {
         } else if (path === '/local-api/calibration/result' && ['GET', 'HEAD'].includes(request.method)) {
           await serveFile(request, response, previewPath, 'image/jpeg');
         } else if (path === '/local-api/calibration/guide' && request.method === 'GET') {
-          await serveFile(request, response, options.guide ?? '/opt/mcs/web/calibration-guide.gif', 'image/gif');
+          await serveFile(request, response, options.guide ?? '/opt/mccs/web/calibration-guide.gif', 'image/gif');
         } else json(response, 404, { error: 'Unknown recording/calibration endpoint' });
       } catch (error) { json(response, 400, { error: error.message }); }
       return true;

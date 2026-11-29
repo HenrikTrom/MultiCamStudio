@@ -5,6 +5,7 @@ import CalibrationPage from "./components/CalibrationPage";
 import { getRecorderStatus } from "./api/backend";
 import CameraPage from "./components/CameraPage";
 import SettingsModal from "./components/SettingsModal";
+import { CameraServiceProvider } from "./components/CameraService";
 
 type Tab = "camera" | "calibration" | "record";
 
@@ -15,6 +16,10 @@ const tabs = [
 ];
 
 export default function App() {
+  return <CameraServiceProvider><Workspace /></CameraServiceProvider>;
+}
+
+function Workspace() {
   const [activeTab, setActiveTab] = useState<Tab>("camera");
   const [recording, setRecording] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -58,6 +63,7 @@ export default function App() {
             <button
               className={`nav-item${activeTab === id ? " active" : ""}${id === "record" && recording ? " recording" : ""}`}
               key={id}
+              aria-label={label}
               onClick={() => setActiveTab(id)}
             >
               <Icon size={18} strokeWidth={1.8} />

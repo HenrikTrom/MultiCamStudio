@@ -4,12 +4,17 @@ import { calibrationCommand, getCalibrationStatus, calibrationGuideUrl, calibrat
   latestCalibrationJsonUrl, makeLog, type CalibrationStatus, type CalibrationStage, type LogEntry } from "../api/backend";
 import LogPanel from "./LogPanel";
 import Calibration3DDialog from "./Calibration3DDialog";
-import { CameraControls } from "./CameraService";
+import { CameraControls, useCameraService } from "./CameraService";
+import ActionError from "./ActionError";
 
 const stages: Array<{ id: CalibrationStage; label: string }> = [
   { id: "capture", label: "Capture" }, { id: "calibrate", label: "Calibrate" }, { id: "validate", label: "Validate" },
 ];
+const delayStorageKey = "multicamstudio-calibration-delay";
+const validDelay = (value: number) => Number.isInteger(value) && value >= 0 && value <= 300;
+
 export default function CalibrationPage() {
+  const { captureError } = useCameraService();
   const [status, setStatus] = useState<CalibrationStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -20,7 +25,35 @@ export default function CalibrationPage() {
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [show3D, setShow3D] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [captureDelay, setCaptureDelay] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem(delayStorageKey);
+      if (saved !== null && validDelay(Number(saved))) return Number(saved);
+    } catch { /* Use the default if browser storage is unavailable. */ }
+    return 10;
+  });
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const countdownDeadline = useRef<number | null>(null);
   const after = useRef(0);
+  const applyStatus = (value: CalibrationStatus) => {
+    setStatus(value);
+    const remaining = value.running && value.captureStartsAt != null
+      ? Math.max(0, value.captureStartsAt - value.serverTime) : null;
+    countdownDeadline.current = remaining === null ? null : performance.now() + remaining;
+    setCountdown(remaining === null ? null : Math.ceil(remaining / 1000));
+  };
+  useEffect(() => {
+    if (!validDelay(captureDelay)) return;
+    try { window.localStorage.setItem(delayStorageKey, String(captureDelay)); }
+    catch { /* The setting still works for this visit. */ }
+  }, [captureDelay]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (countdownDeadline.current !== null)
+        setCountdown(Math.max(0, Math.ceil((countdownDeadline.current - performance.now()) / 1000)));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => {
     let active = true;
     let timer: number;
@@ -29,7 +62,7 @@ export default function CalibrationPage() {
         const value = await getCalibrationStatus(after.current);
         const available = (await fetch(latestCalibrationJsonUrl, { method: "HEAD", cache: "no-store" })).ok;
         if (!active) return;
-        setConnectionError(""); setStatus(value); setLatestAvailable(available);
+        setConnectionError(""); applyStatus(value); setLatestAvailable(available);
         if (value.logs.length) {
           after.current = value.logs[value.logs.length - 1].id;
           setLogs((current) => [...current, ...value.logs.map((line) => makeLog(line.id, line.message,
@@ -42,10 +75,14 @@ export default function CalibrationPage() {
     return () => { active = false; window.clearTimeout(timer); };
   }, []);
   const command = async (action: "run" | "validate" | "cancel") => {
+    if (action !== "cancel" && captureError) {
+      setError(`Cannot ${action === "run" ? "run calibration" : "run quick validation"}: ${captureError}`);
+      return;
+    }
     setBusy(true); setError(""); setCopied(false);
     try {
-      await calibrationCommand(action);
-      setStatus(await getCalibrationStatus());
+      await calibrationCommand(action, action === "run" ? captureDelay : undefined);
+      applyStatus(await getCalibrationStatus());
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Calibration command failed"); }
     finally { setBusy(false); }
   };
@@ -57,19 +94,31 @@ export default function CalibrationPage() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not copy calibration"); }
   };
   const running = busy || status?.running;
+  const runError = captureError ? `Cannot run calibration: ${captureError}` : "";
+  const validationError = captureError ? `Cannot run quick validation: ${captureError}` : "";
+  const showCountdown = Boolean(status?.running && status.captureStartsAt != null && countdown && countdown > 0);
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Calibration</h1>
       <p>Capture synchronized images, solve camera parameters, and validate against live ROS images.</p></div><CameraControls /></header>
     {(error || connectionError) && <p className="settings-error" role="alert">{error || connectionError}</p>}
-    <section className="step-strip surface">
+    <section className={`step-strip surface${showCountdown ? " counting-down" : ""}`}>
       {stages.map((stage, index) => {
         const state = status?.stages[stage.id] ?? "pending";
         return <div className="step" key={stage.id}><span className={`step-number ${state}`}>
           {state === "running" ? <LoaderCircle className="stage-spinner" size={15} /> : state === "success" ? <Check size={15} /> : state === "error" ? <CircleX size={15} /> : `0${index + 1}`}
-        </span><div><strong>{stage.label}</strong><small>{state}</small></div>{index < 2 && <ChevronRight size={17} />}</div>;
+        </span><div><strong>{stage.label}</strong><small>{state}</small></div>
+          {index === 0 && showCountdown && <span className="calibration-countdown" role="timer"
+            aria-label={`Capture starts in ${countdown} seconds`} title={`Capture starts in ${countdown} seconds`}>
+            {countdown}
+          </span>}
+          {index < 2 && <ChevronRight size={17} />}</div>;
       })}
-      <div className="quick-validation-action"><button className="secondary-button" disabled={Boolean(running) || !latestAvailable} onClick={() => void command("validate")}>Quick validation</button>
-        <small>Check the latest calibration using a new synchronized image set.</small></div>
+      <div className="quick-validation-action"><button className="primary-button capture-button calibration-start-button"
+        disabled={Boolean(running) || !latestAvailable || Boolean(validationError)}
+        aria-describedby={validationError ? "validation-topic-error" : undefined} title={validationError || undefined}
+        onClick={() => void command("validate")}><Check size={18} />Quick validation</button>
+        <small>Check the latest calibration using a new synchronized image set.</small>
+        <ActionError id="validation-topic-error" message={validationError} /></div>
     </section>
     <div className="two-column-layout">
       <section className="surface settings-card">
@@ -77,9 +126,21 @@ export default function CalibrationPage() {
         <button className={`gif-placeholder expandable${guideExpanded ? " fullscreen" : ""}`} onClick={() => setGuideExpanded(!guideExpanded)}>
           <img className="calibration-guide-gif" src={calibrationGuideUrl} alt="Move the calibration board through the camera views" />
         </button>
-        <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. Capture starts when synchronized frames arrive. Keep the board visible for live validation after capture.</p>
+        <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, capture starts when synchronized frames arrive. Keep the board visible for live validation after capture.</p>
         {status?.captureProgress && status.running && <p className="recorder-note">Captured {status.captureProgress.frames} / {status.captureProgress.target_frames} synchronized image sets.</p>}
-        <button className="primary-button full" disabled={Boolean(running) || !status} onClick={() => void command("run")}><Play size={17} />{running ? "Calibration running…" : "Run calibration"}</button>
+        <div className="form-stack calibration-delay">
+          <label>Capture delay (seconds)<input type="number" min="0" max="300" step="1"
+            value={Number.isNaN(captureDelay) ? "" : captureDelay} disabled={Boolean(running)}
+            aria-invalid={!validDelay(captureDelay)} aria-describedby="capture-delay-hint"
+            onChange={(event) => setCaptureDelay(event.currentTarget.valueAsNumber)} /></label>
+          <small id="capture-delay-hint" className={validDelay(captureDelay) ? "recorder-note" : "settings-error"}>
+            {validDelay(captureDelay) ? "Time to get into position. Set 0 to skip the delay. Quick validation starts immediately."
+              : "Enter a whole number between 0 and 300 seconds."}</small>
+        </div>
+        <button className="primary-button capture-button full calibration-start-button" disabled={Boolean(running) || !status || !validDelay(captureDelay) || Boolean(runError)}
+          aria-describedby={runError ? "calibration-topic-error" : undefined} title={runError || undefined}
+          onClick={() => void command("run")}><Play size={18} />{showCountdown ? "Preparing capture…" : running ? "Calibration running…" : "Run calibration"}</button>
+        <ActionError id="calibration-topic-error" message={runError} />
         {status?.running && <button className="secondary-button full" disabled={busy} onClick={() => void command("cancel")}>Cancel calibration</button>}
         {status?.sessionDirectory && <p className="recorder-note">Session: <code>{status.sessionDirectory}</code></p>}
       </section>

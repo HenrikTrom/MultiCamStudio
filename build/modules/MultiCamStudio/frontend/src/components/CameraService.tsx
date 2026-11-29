@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Play, Square } from "lucide-react";
 import { getCameraStreamStatus, loadCameras, makeLog, startCameraStream, stopCameraStream,
   type Camera, type LogEntry } from "../api/backend";
+import ActionError from "./ActionError";
 
 function useCameraState() {
   const [cameras, setCameras] = useState<Camera[]>([]);
@@ -71,7 +72,17 @@ function useCameraState() {
     }
   };
 
+  const monitoringError = !connected || !streaming
+    ? error ? "ROS 2 camera monitoring is unavailable. Retrying automatically…" : "Waiting for ROS 2 camera topic status."
+    : cameras.length === 0 ? "No ROS 2 camera topics are configured." : "";
+  const offline = cameras.filter((camera) => !camera.online);
+  const captureError = monitoringError || (offline.length
+    ? `Offline ROS 2 topics: ${offline.map((camera) => camera.topic || camera.name).join(", ")}. Images are required from every configured camera.` : "");
+  const streamError = monitoringError || (!cameras.some((camera) => camera.online)
+    ? "All ROS 2 camera topics are offline. No images are arriving." : "");
+
   return { cameras, rosDomainId, streaming, connected, busy: serviceBusy || commandBusy, error, logs, generation,
+    captureError, streamError,
     onlineCount: cameras.filter((camera) => camera.online).length,
     clearLogs: () => setLogs([]), change };
 }
@@ -90,8 +101,9 @@ export function useCameraService() {
 }
 
 export function CameraControls() {
-  const { cameras, rosDomainId, onlineCount, connected, busy, error, change } = useCameraService();
+  const { cameras, rosDomainId, onlineCount, busy, error, streamError, change } = useCameraService();
   const running = onlineCount > 0;
+  const blockedReason = streamError ? `Cannot ${running ? "stop" : "start"} stream: ${streamError}` : "";
   return <div className="camera-service-controls">
     <div className="header-status" role="status">
       <span className={running ? "status-pulse" : "status-pulse offline"} />
@@ -101,11 +113,13 @@ export function CameraControls() {
           `${cameras.filter((camera) => camera.previewActive).length} previews active · 30 Hz limit`}</small></div>
     </div>
     <div className="stream-controls" aria-label="Camera stream controls" aria-busy={busy}>
-      <button className="secondary-button" type="button" disabled={!connected || busy || running}
-        onClick={() => void change(true)}><Play size={14} />Start stream</button>
-      <button className="secondary-button" type="button" disabled={!connected || busy || !running}
-        onClick={() => void change(false)}><Square size={13} fill="currentColor" />Stop stream</button>
+      <button className="secondary-button stream-toggle" type="button" disabled={Boolean(blockedReason) || busy}
+        aria-describedby={blockedReason ? "stream-topic-error" : undefined} title={blockedReason || undefined}
+        onClick={() => void change(!running)}>
+        {running ? <Square size={13} fill="currentColor" /> : <Play size={14} />}
+        {running ? "Stop stream" : "Start stream"}
+      </button>
     </div>
-    {error && <small className="service-error" role="alert">{error}. Retrying automatically…</small>}
+    <ActionError id="stream-topic-error" message={blockedReason} />
   </div>;
 }

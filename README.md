@@ -25,16 +25,22 @@ Set `MCCS_LOCALHOST=false` in `.env` for access from other devices at
 The production image starts prebuilt code; it installs no dependencies and runs no
 application build commands at startup.
 
+![Overview](/content/MCCS-Flowchart.png)
+
 For a new host, copy [.env.example](.env.example) to `.env`, set `UID`/`GID` to match
 `id -u` / `id -g`, and match the ROS domain/topic template to your publishers. Keep
 your existing `.env` when updating this checkout. Camera IDs and board settings are
 in [cfg/CameraCalibrationSettings.json](cfg/CameraCalibrationSettings.json).
 
-Every tab shows the topics-online dashboard and camera Start/Stop controls.
+Every tab shows the topics-online dashboard and one grey camera stream button.
 Set `ROS_CAMERA_CONTROL_SERVICE` in `.env` (default `/camera/start_stop`) to your
 `std_srvs/srv/SetBool` camera acquisition service. Start sends `data: true`, Stop
 sends `data: false`, and service output appears in each tab's terminal. Button
-availability follows incoming images; the preview monitor stays running.
+label follows incoming images: Start stream when all topics are offline, Stop
+stream when any topic is online. The preview monitor stays running.
+The stream button is disabled when no images arrive, including in its Start
+state. Calibration, quick validation, and Record frame require images from every configured
+camera; offline actions are greyed out with an explanatory message.
 
 - **Streamer:** live RGB8 images, actual online-topic counts, input/preview rates,
   histograms, and focus peaking. Previews are capped at 30 Hz.

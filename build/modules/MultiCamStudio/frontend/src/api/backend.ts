@@ -223,6 +223,8 @@ export const makeLog = (
 
 export type CalibrationStatus = {
   running: boolean;
+  captureStartsAt: number | null;
+  serverTime: number;
   stages: Record<CalibrationStage, CalibrationStageState>;
   sessionDirectory: string | null;
   captureProgress?: { frames: number; target_frames: number };
@@ -235,8 +237,10 @@ export async function getCalibrationStatus(after = 0): Promise<CalibrationStatus
   if (!response.ok) throw new Error("Calibration service unavailable");
   return response.json();
 }
-export async function calibrationCommand(action: "run" | "validate" | "cancel") {
-  const response = await fetch(`/local-api/calibration/${action}`, { method: "POST" });
+export async function calibrationCommand(action: "run" | "validate" | "cancel", delaySeconds?: number) {
+  const response = await fetch(`/local-api/calibration/${action}`, { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: action === "run" ? JSON.stringify({ delaySeconds }) : undefined });
   const value = await response.json();
   if (!response.ok) throw new Error(value.error ?? "Calibration command failed");
   return value;

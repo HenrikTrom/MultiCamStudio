@@ -91,11 +91,14 @@ preview Hz, and publisher count. A publisher without received images is not
 counted online. Topics become offline after two seconds without an image.
 
 Preview encoding is limited to 30 Hz; a slower publisher remains slower.
-**Start stream** and **Stop stream** in every tab call `ROS_CAMERA_CONTROL_SERVICE`
-with `data: true` and `data: false`, respectively. Service requests, responses,
-and errors appear in each tab's terminal. Start is disabled while any configured
-camera topic is delivering images; Stop is disabled while all are offline.
-Both buttons are disabled during a service call or when monitoring is unavailable.
+The single grey stream button in every tab shows **Start stream** while all
+configured camera topics are offline, and **Stop stream** while any topic is
+delivering images. It calls `ROS_CAMERA_CONTROL_SERVICE` with `data: true` or
+`data: false`, respectively. Service requests, responses, and errors appear in
+each tab's terminal. The button is disabled during a service call, when
+monitoring is unavailable, or when no camera topic is delivering images. This
+also disables **Start stream** when all topics are offline. A message beneath
+the button explains why it is unavailable.
 The status follows received images, including the two-second offline timeout,
 so it also tracks camera changes made outside MCCS. The preview monitor remains
 running when acquisition stops. Service discovery and response waits are bounded;
@@ -120,7 +123,9 @@ directory is never overwritten; retry in the next second.
 **Record frame** saves one lossless PNG per configured camera, independently of
 the topic checkboxes, in `data/recordings/frame_YYYY-MM-DD-HH-mm-ss/`. It also
 writes `frame_timestamps.jsonl` and `session.json`. Frame capture can run while
-a ROS bag is recording.
+a ROS bag is recording. The button is greyed out if any configured camera topic
+is offline, with an error box explaining which topics are missing. Frame capture,
+calibration, and quick validation use the same button style and offline-message layout.
 
 For synchronized PNG capture, cameras must publish valid RGB8 images of the same
 resolution with nonzero, increasing timestamps from a common clock. The recorder
@@ -136,12 +141,31 @@ supplied board settings. Mount it flat on a rigid backing; a flexible or bent
 board degrades calibration accuracy.
 
 1. Make the board visible in every camera and open Calibration.
-2. Select Run calibration. Move the board through different positions and angles
+   Run calibration and Quick validation are greyed out until every configured
+   camera topic is delivering images. Each button shows its own message naming
+   offline topics or reporting unavailable monitoring. These conditions are also
+   checked by the API, and capture is blocked if topics go offline during the countdown.
+2. Set **Capture delay (seconds)** (10 seconds by default), then select Run calibration.
+   The red pulsing countdown appears between Capture and Calibrate while you get
+   into position, and disappears when capture starts. Set the delay to 0 to start
+   immediately. Your browser remembers the delay; Cancel calibration also cancels
+   the countdown. Move the board through different positions and angles
    during capture (30 synchronized sets over about 15 seconds by default).
 3. Keep it visible for the final live-image validation. The GUI reports the
    capture, solve, and validation stages and shows the reprojection result.
 4. Use Quick validation later to check the latest calibration without solving
-   again. The 3D view and Copy calibration controls use the published result.
+   again. Quick validation starts immediately, without a countdown. The 3D view
+   and Copy calibration controls use the published result.
+
+In the 3D view, drag with the right mouse button to orbit around the point under
+the cursor when the drag begins. Camera geometry supplies the depth; empty space
+uses the current orbit-depth plane. Rotation is continuous in every direction:
+horizontal drags rotate around the screen's vertical axis, vertical drags around
+its horizontal axis, and diagonal drags around the perpendicular screen axis.
+Drag with the middle mouse button (press the wheel) to pan, and scroll the wheel
+to zoom. Left-drag does not move the scene. Selecting a serial number sets the
+reference frame to that camera's origin; clicking the selected serial again also
+resets the frame and orbit center.
 
 Calibration saves the original ROS RGB8 pixel values directly into lossless PNGs
 at the source resolution. It does not record videos or extract frames with

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Camera, CircleStop, Folder, HardDrive, ListChecks } from "lucide-react";
 import { getRecorderConfig, getRecorderStatus, makeLog, recordFrame, startRecorder, stopRecorder, type LogEntry } from "../api/backend";
 import LogPanel from "./LogPanel";
-import { CameraControls } from "./CameraService";
+import { CameraControls, useCameraService } from "./CameraService";
+import ActionError from "./ActionError";
 
 const duration = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 export default function RecordPage({ recording, onRecordingChange }: {
   recording: boolean; onRecordingChange: (value: boolean) => void;
 }) {
+  const { captureError } = useCameraService();
   const [config, setConfig] = useState<Awaited<ReturnType<typeof getRecorderConfig>> | null>(null);
   const [status, setStatus] = useState<Awaited<ReturnType<typeof getRecorderStatus>> | null>(null);
   const [directory, setDirectory] = useState("");
@@ -60,6 +62,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
     finally { setBusy(false); }
   };
   const capture = async () => {
+    if (captureError) { setError(`Cannot record frame: ${captureError}`); return; }
     setFrameBusy(true); setError("");
     try {
       const result = await recordFrame(directory);
@@ -72,6 +75,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
   const capturing = frameBusy || status?.frameCapturing;
   const locked = busy || recording;
   const calibrationRunning = Boolean(status?.calibrationRunning);
+  const frameTopicError = captureError ? `Cannot record frame: ${captureError}` : "";
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">ROS data capture</p><h1>Record</h1>
       <p>Record selected topics in a ROS bag, or save one synchronized camera frame set.</p></div><CameraControls /></header>
@@ -84,14 +88,17 @@ export default function RecordPage({ recording, onRecordingChange }: {
           status?.progress?.bytes_written !== undefined ? `${(status.progress.bytes_written / 1048576).toFixed(1)} MiB written` : "Selected topics are recorded at their published rates"}</small>
       </div></div>
       <div className="record-actions">
-        <button className="secondary-button" disabled={Boolean(capturing) || calibrationRunning || !config || !directory.trim()} onClick={capture}>
+        <button className="primary-button capture-button record-frame-button"
+          disabled={Boolean(capturing) || calibrationRunning || !config || !directory.trim() || Boolean(frameTopicError)}
+          aria-describedby={frameTopicError ? "frame-topic-error" : undefined} title={frameTopicError || undefined} onClick={capture}>
           <Camera size={18} />{capturing ? "Capturing frame…" : "Record frame"}
         </button>
-        <button className={recording ? "stop-button" : "record-button"}
+        <button className={recording ? "stop-button" : "record-button capture-button"}
           disabled={busy || calibrationRunning || (!recording && (!config || !selected.size || !directory.trim()))} onClick={toggle}>
-          {recording ? <CircleStop size={18} /> : <span className="button-record-dot" />}
+          {recording ? <CircleStop size={18} /> : <span className="capture-icon" aria-hidden="true"><span className="button-record-dot" /></span>}
           {busy ? "Please wait…" : recording ? "Stop recording" : "Start ROS bag"}
         </button>
+        <ActionError id="frame-topic-error" message={frameTopicError} />
       </div>
     </section>
     <div className="two-column-layout record-layout">

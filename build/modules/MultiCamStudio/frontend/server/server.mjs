@@ -25,11 +25,12 @@ export async function startMccs(options = {}) {
   const dist = resolve(options.dist ?? resolve(dirname(fileURLToPath(import.meta.url)), '../dist'));
   const config = options.config ?? process.env.CAMERA_CALIBRATION_FILE ??
     '/home/docker/workspace/cfg/CameraCalibrationSettings.json';
-  const workflows = createWorkflows({ ...options, config, cameraMetadata: async () => {
+  const cameraMetadata = async () => {
     const response = await fetch(`http://127.0.0.1:${streamerPort}/api/cameras`, { signal: AbortSignal.timeout(2000) });
     if (!response.ok) throw new Error('Preview service unavailable');
     return response.json();
-  } });
+  };
+  const workflows = createWorkflows({ ...options, config, cameraMetadata });
   const logs = [];
   let nextId = 1;
   let child = null;
@@ -107,6 +108,14 @@ export async function startMccs(options = {}) {
     return stopping;
   };
 
+  const requireStreamTopics = async (action) => {
+    let metadata;
+    try { metadata = await cameraMetadata(); }
+    catch { throw Object.assign(new Error(`Cannot ${action} stream: ROS 2 camera monitoring is unavailable`), { statusCode: 503 }); }
+    if (!Array.isArray(metadata?.cameras) || !metadata.cameras.some((camera) => camera.online === true))
+      throw Object.assign(new Error(`Cannot ${action} stream: all ROS 2 camera topics are offline; no images are arriving`), { statusCode: 503 });
+  };
+
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://localhost');
@@ -121,9 +130,11 @@ export async function startMccs(options = {}) {
           logs: logs.filter((entry) => entry.id > after) });
       }
       if (path === '/local-api/camera-stream/start' && request.method === 'POST') {
+        await requireStreamTopics('start');
         return json(response, 200, await cameraControl.change(true));
       }
       if (path === '/local-api/camera-stream/stop' && request.method === 'POST') {
+        await requireStreamTopics('stop');
         return json(response, 200, await cameraControl.change(false));
       }
       if (path === '/local-api/config' && request.method === 'GET') {

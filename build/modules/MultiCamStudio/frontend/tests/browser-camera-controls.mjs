@@ -18,8 +18,29 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', args: ['--no-sandbox'] });
+let captureTimer;
 try {
   const page = await browser.newPage({ viewport: { width: 1536, height: 1100 } });
+  // Observe rendered camera markers without adding test state to the application.
+  await page.addInitScript(() => {
+    const arcs = new WeakMap();
+    const originalArc = CanvasRenderingContext2D.prototype.arc;
+    const originalFill = CanvasRenderingContext2D.prototype.fill;
+    const originalClear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+      if (this.canvas.classList.contains('calibration-3d-canvas')) this.canvas.__sceneCenters = {};
+      return originalClear.apply(this, args);
+    };
+    CanvasRenderingContext2D.prototype.arc = function (x, y, ...args) {
+      if (this.canvas.classList.contains('calibration-3d-canvas')) arcs.set(this, [x, y]);
+      return originalArc.call(this, x, y, ...args);
+    };
+    CanvasRenderingContext2D.prototype.fill = function (...args) {
+      if (this.canvas.classList.contains('calibration-3d-canvas') && arcs.has(this))
+        this.canvas.__sceneCenters[this.fillStyle] = arcs.get(this);
+      return originalFill.apply(this, args);
+    };
+  });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   let online = 0;
@@ -38,6 +59,19 @@ try {
     done();
   };
   const calls = [];
+  const calibrationCalls = [];
+  const idleCalibration = () => ({ running: false, captureStartsAt: null,
+    stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' }, result: null, logs: [] });
+  let calibration = idleCalibration();
+  let calibrationStatusReads = 0;
+  const calibrationData = { image_width: 640, image_height: 480, main_cam_serial: '101', CAMERAS: [
+    { SerialNumber: '101', Intrinsic: [500, 0, 320, 0, 500, 240, 0, 0, 1],
+      Extrinsic: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+    { SerialNumber: '202', Intrinsic: [500, 0, 320, 0, 500, 240, 0, 0, 1],
+      Extrinsic: [1, 0, 0, -500, 0, 1, 0, 80, 0, 0, 1, 0, 0, 0, 0, 1] },
+  ] };
+  // The browser and backend may run on machines with different clocks.
+  const serverTime = () => Date.now() - 86_400_000;
   const logs = [];
   const append = (message, stream = 'stdout') => logs.push({ id: logs.length + 1, message, stream });
   await page.route('**/api/cameras', (route) => {
@@ -74,61 +108,138 @@ try {
     }
     if (path === '/local-api/recorder/status') return route.fulfill({ json: { recording: false, logs: [] } });
     if (path === '/local-api/recorder/config') return route.fulfill({ json: {
-      saveDirectory: '/data/recordings', cameras: [], topics: [], topicsError: '',
+      saveDirectory: '/data/recordings', cameras: [], topics: [1, 2].map((id) => ({
+        name: `/camera_${id}/image_raw`, types: ['sensor_msgs/msg/Image'], camera: true, available: true,
+      })), topicsError: '',
       timestamp: '2026-11-28-12-00-00', timeZone: 'Europe/Berlin', syncToleranceMs: 5,
     } });
-    if (path === '/local-api/calibration/status') return route.fulfill({ json: { running: false,
-      stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' }, result: null, logs: [] } });
+    if (path === '/local-api/calibration/status') {
+      calibrationStatusReads++;
+      return route.fulfill({ json: { ...calibration, serverTime: serverTime() } });
+    }
+    if (path === '/local-api/calibration/latest-json') return route.fulfill({ json: calibrationData });
+    if (/\/calibration\/(run|validate|cancel)$/.test(path)) {
+      const action = path.split('/').at(-1);
+      const values = route.request().postDataJSON() || {};
+      calibrationCalls.push({ action, values });
+      clearTimeout(captureTimer);
+      calibration = idleCalibration();
+      if (action !== 'cancel') {
+        calibration.running = true;
+        if (action === 'validate') calibration.stages.validate = 'running';
+        else if (values.delaySeconds === 0) calibration.stages.capture = 'running';
+        else {
+          calibration.captureStartsAt = serverTime() + values.delaySeconds * 1000;
+          captureTimer = setTimeout(() => {
+            calibration.captureStartsAt = null;
+            calibration.stages.capture = 'running';
+          }, values.delaySeconds * 1000);
+        }
+      }
+      return route.fulfill({ status: action === 'cancel' ? 200 : 202, json: { running: calibration.running } });
+    }
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  const start = page.getByRole('button', { name: 'Start stream', exact: true });
-  const stop = page.getByRole('button', { name: 'Stop stream', exact: true });
+  const toggle = page.locator('.stream-controls button');
+  const visualStyle = (locator) => locator.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return Object.fromEntries(['backgroundColor', 'color', 'borderTopColor', 'borderTopWidth', 'borderRadius',
+      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'fontSize', 'fontWeight', 'lineHeight', 'textAlign']
+      .map((property) => [property, style[property]]));
+  });
   const waitForState = async (count) => {
     await page.waitForFunction((count) => document.querySelector('.header-status strong')?.textContent === `${count} / 2 topics online` &&
-      document.querySelector('.stream-controls button:first-child')?.disabled === (count > 0) &&
-      document.querySelector('.stream-controls button:last-child')?.disabled === (count === 0), count);
+      document.querySelectorAll('.stream-controls button').length === 1 &&
+      document.querySelector('.stream-controls button')?.textContent === (count > 0 ? 'Stop stream' : 'Start stream') &&
+      document.querySelector('.stream-controls button')?.disabled === (count === 0), count);
   };
   const navigate = async (tab) => {
     await page.getByRole('button', { name: tab, exact: true }).click();
     await page.getByRole('heading', { name: tab, exact: true }).waitFor();
     assert.ok(await page.locator('.header-status').isVisible());
     assert.ok(await page.locator('.header-status').getByText('ROS 2 domain ID: 97', { exact: true }).isVisible());
-    assert.ok(await start.isVisible());
-    assert.ok(await stop.isVisible());
+    assert.equal(await toggle.count(), 1);
+    assert.ok(await toggle.isVisible());
   };
 
   // A healthy preview process and advertised publishers alone do not mean cameras are running.
   await waitForState(0);
   await navigate('Record');
-  await start.click();
-  await page.waitForFunction(() => document.querySelector('.stream-controls')?.getAttribute('aria-busy') === 'true');
-  assert.ok(await start.isDisabled());
-  assert.ok(await stop.isDisabled());
+  assert.ok(await toggle.isDisabled());
+  const recordFrame = page.getByRole('button', { name: 'Record frame', exact: true });
+  assert.ok(await recordFrame.isDisabled());
+  assert.match(await page.locator('#frame-topic-error').innerText(), /Cannot record frame.*camera_1.*camera_2/);
+  const offlineErrorStyle = await visualStyle(page.locator('#stream-topic-error'));
+  assert.deepEqual(await visualStyle(page.locator('#frame-topic-error')), offlineErrorStyle);
+  await page.screenshot({ path: '/artifacts/mccs-offline-record-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('.page').evaluate((element) => element.scrollWidth <= element.clientWidth), 'Record error fits on mobile');
+  await page.screenshot({ path: '/artifacts/mccs-offline-record-mobile.png', fullPage: true });
+  await page.setViewportSize({ width: 1536, height: 1100 });
   await navigate('Calibration');
-  assert.ok(await start.isDisabled());
-  await finishRequest();
+  const offlineRun = page.getByRole('button', { name: 'Run calibration', exact: true });
+  const offlineQuick = page.getByRole('button', { name: 'Quick validation', exact: true });
+  for (const button of [toggle, offlineRun, offlineQuick]) {
+    assert.ok(await button.isDisabled());
+    const color = await button.evaluate((element) => getComputedStyle(element).backgroundColor);
+    const channels = color.match(/\d+/g).slice(0, 3).map(Number);
+    assert.ok(Math.max(...channels) - Math.min(...channels) < 15, `Offline action is grey: ${color}`);
+    await button.evaluate((element) => element.click());
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(calibrationCalls, []);
+  assert.match(await page.locator('#stream-topic-error').innerText(), /Cannot start stream.*No images/);
+  assert.match(await page.locator('#calibration-topic-error').innerText(), /Cannot run calibration.*camera_1.*camera_2/);
+  assert.match(await page.locator('#validation-topic-error').innerText(), /Cannot run quick validation.*camera_1.*camera_2/);
+  assert.deepEqual(await visualStyle(page.locator('#calibration-topic-error')), offlineErrorStyle);
+  assert.deepEqual(await visualStyle(page.locator('#validation-topic-error')), offlineErrorStyle);
+  await page.screenshot({ path: '/artifacts/mccs-offline-actions-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('.page').evaluate((element) => element.scrollWidth <= element.clientWidth), 'Offline messages fit on mobile');
+  await page.screenshot({ path: '/artifacts/mccs-offline-actions-mobile.png', fullPage: true });
+  await page.setViewportSize({ width: 1536, height: 1100 });
+  online = 2;
   await waitForState(2);
-  await page.getByText('[camera-control] Response: success=true, Acquisition true', { exact: true }).waitFor();
+  assert.ok(await offlineRun.isEnabled());
+  assert.ok(await offlineQuick.isEnabled());
+  assert.equal(await page.locator('#calibration-topic-error').count(), 0);
+  const enabledCalibrationStyle = await visualStyle(offlineRun);
+  assert.deepEqual(await visualStyle(offlineQuick), enabledCalibrationStyle);
+  await navigate('Record');
+  await page.waitForFunction(() => !document.querySelector('.record-frame-button')?.disabled);
+  assert.deepEqual(await visualStyle(recordFrame), enabledCalibrationStyle, 'Enabled capture actions share one style');
+  assert.deepEqual(await visualStyle(page.getByRole('button', { name: 'Start ROS bag', exact: true })),
+    enabledCalibrationStyle, 'Start ROS bag shares the capture-action style');
+  assert.equal(await page.locator('#frame-topic-error').count(), 0);
   for (const tab of ['Streamer', 'Record', 'Calibration']) {
     await navigate(tab);
     await waitForState(2);
-    assert.ok(await page.getByText('[camera-control] Response: success=true, Acquisition true', { exact: true }).isVisible());
   }
-  await stop.click();
+  await toggle.click();
   await page.waitForFunction(() => document.querySelector('.stream-controls')?.getAttribute('aria-busy') === 'true');
+  assert.ok(await toggle.isDisabled());
+  await navigate('Record');
+  await navigate('Calibration');
+  assert.ok(await toggle.isDisabled());
   await finishRequest();
   await waitForState(0);
   await page.getByText('[camera-control] Response: success=true, Acquisition false', { exact: true }).waitFor();
-  assert.deepEqual(calls, [true, false]);
+  assert.deepEqual(calls, [false]);
 
   // Partial and externally changed acquisition states update every tab.
   online = 1;
   await waitForState(1);
+  assert.ok(await offlineRun.isDisabled());
+  assert.ok(await offlineQuick.isDisabled());
+  assert.match(await page.locator('#calibration-topic-error').innerText(), /camera_2/);
+  assert.ok(await toggle.isEnabled(), 'Stop stays available while at least one camera is delivering images');
   await navigate('Record');
   await waitForState(1);
+  assert.ok(await recordFrame.isDisabled(), 'A missing camera prevents synchronized frame capture');
+  assert.match(await page.locator('#frame-topic-error').innerText(), /camera_2/);
   reject = true;
-  await stop.click();
+  await toggle.click();
   await page.waitForFunction(() => document.querySelector('.stream-controls')?.getAttribute('aria-busy') === 'true');
   await finishRequest();
   await waitForState(1);
@@ -147,14 +258,225 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-camera-controls-mobile.png', fullPage: true });
   monitoring = false;
   await page.getByText('Camera monitoring unavailable', { exact: true }).waitFor();
-  assert.ok(await start.isDisabled());
-  assert.ok(await stop.isDisabled());
+  assert.ok(await toggle.isDisabled());
   monitoring = true;
+  online = 2;
+  await waitForState(2);
+
+  await page.setViewportSize({ width: 1536, height: 1100 });
+  await navigate('Calibration');
+  const run = page.getByRole('button', { name: 'Run calibration', exact: true });
+  const quick = page.getByRole('button', { name: 'Quick validation', exact: true });
+  const delay = page.getByLabel('Capture delay (seconds)', { exact: true });
+  const countdown = page.getByRole('timer');
+  const cancel = page.getByRole('button', { name: 'Cancel calibration', exact: true });
+  assert.equal(await delay.inputValue(), '10');
+  assert.equal(await countdown.count(), 0, 'Countdown is absent before Run calibration');
+  await run.click();
+  await countdown.waitFor({ state: 'visible' });
+  assert.deepEqual(calibrationCalls.at(-1), { action: 'run', values: { delaySeconds: 10 } });
+  assert.ok(await delay.isDisabled());
+  assert.ok(await quick.isDisabled());
+  assert.equal(await page.locator('.step').first().getByRole('timer').count(), 1);
+  assert.equal(await countdown.evaluate((element) => element.getAnimations()[0]?.playState), 'running');
+  await page.screenshot({ path: '/artifacts/mccs-calibration-countdown-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const strip = page.locator('.step-strip');
+  assert.ok(await strip.evaluate((element) => element.scrollWidth <= element.clientWidth), 'Countdown fits on mobile');
+  await page.screenshot({ path: '/artifacts/mccs-calibration-countdown-mobile.png', fullPage: true });
   online = 0;
   await waitForState(0);
+  assert.ok(await quick.isDisabled());
+  assert.ok(await cancel.isEnabled(), 'Offline topics must not prevent cancelling an active calibration');
+  assert.ok(await page.locator('#calibration-topic-error').isVisible());
+  await cancel.click();
+  await countdown.waitFor({ state: 'hidden' });
+  online = 2;
+  await waitForState(2);
+  await delay.fill('3');
+  await run.click();
+  await countdown.waitFor({ state: 'visible' });
+  await navigate('Record');
+  await navigate('Calibration');
+  assert.equal(await delay.inputValue(), '3', 'Delay is remembered across tab changes');
+  await countdown.waitFor({ state: 'visible' });
+  await page.waitForFunction(() => document.querySelector('[role="timer"]')?.textContent === '1');
+  await countdown.waitFor({ state: 'hidden', timeout: 6000 });
+  await page.locator('.step').first().getByText('running', { exact: true }).waitFor({ state: 'attached' });
+  await cancel.click();
+  await quick.click();
+  assert.equal(calibrationCalls.at(-1).action, 'validate');
+  assert.equal(await countdown.count(), 0, 'Quick validation has no countdown');
+  await cancel.click();
+  await delay.fill('0');
+  await run.click();
+  await page.locator('.step').first().getByText('running', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await countdown.count(), 0, 'Zero delay starts capture without a countdown');
+  await cancel.click();
+  for (const invalid of ['-1', '301', '1.5']) {
+    await delay.fill(invalid);
+    assert.ok(await run.isDisabled());
+  }
+
+  await page.setViewportSize({ width: 1536, height: 1100 });
+  await page.getByRole('button', { name: '3D view', exact: true }).click();
+  const scene = page.getByLabel('3D camera scene', { exact: true });
+  await scene.waitFor();
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.calibration-3d-canvas');
+    const ratio = window.devicePixelRatio || 1;
+    return canvas && canvas.width === Math.floor(canvas.clientWidth * ratio) &&
+      canvas.height === Math.floor(canvas.clientHeight * ratio) &&
+      canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((value) => value !== 0);
+  });
+  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const snapshot = () => scene.evaluate((canvas) => {
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let left = canvas.width, top = canvas.height, right = 0, bottom = 0;
+    for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+      if (pixels[(y * canvas.width + x) * 4 + 3] > 0) {
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+    }
+    return { image: canvas.toDataURL(), left, top, right, bottom,
+      centers: canvas.__sceneCenters, viewportCenter: [canvas.clientWidth / 2, canvas.clientHeight / 2] };
+  });
+  const drag = async (button, dx, dy, point) => {
+    const bounds = await scene.boundingBox();
+    const x = bounds.x + (point?.[0] ?? bounds.width / 2), y = bounds.y + (point?.[1] ?? bounds.height / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button });
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+    await page.mouse.up({ button });
+    await settle();
+  };
+  const initial = await snapshot();
+  await drag('left', 60, 30);
+  assert.deepEqual(await snapshot(), initial, 'Old left-drag behavior is removed');
+  const reference = page.locator('.camera-reference-tabs').getByRole('button', { name: '202', exact: true });
+  await reference.click();
+  await settle();
+  const selected = await snapshot();
+  assert.deepEqual(selected.centers['#5f8ed6'], selected.viewportCenter, 'Serial number selects that camera origin');
+  const reads = calibrationStatusReads;
+  const deadline = Date.now() + 6000;
+  while (calibrationStatusReads < reads + 3) {
+    assert.ok(Date.now() < deadline, 'Status polling continues while the 3D view is open');
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  await settle();
+  assert.equal(await reference.getAttribute('aria-pressed'), 'true', 'Polling must not reset the selected camera');
+  assert.deepEqual(await snapshot(), selected, 'Polling must not reset the reference frame');
+  await drag('right', 90, 45);
+  const rotated = await snapshot();
+  assert.notEqual(rotated.image, selected.image, 'Right-drag rotates the scene');
+  assert.deepEqual(rotated.centers['#5f8ed6'], rotated.viewportCenter, 'Rotation initially uses the camera origin');
+  assert.equal(await scene.evaluate((canvas) => canvas.dispatchEvent(new MouseEvent('contextmenu',
+    { bubbles: true, cancelable: true, button: 2 }))), false, 'Context menu is suppressed');
+  await drag('middle', 48, 24);
+  const panned = await snapshot();
+  assert.ok(Math.abs(panned.centers['#5f8ed6'][0] - rotated.centers['#5f8ed6'][0] - 48) < 0.01);
+  assert.ok(Math.abs(panned.centers['#5f8ed6'][1] - rotated.centers['#5f8ed6'][1] - 24) < 0.01);
+  await drag('right', 180, 60);
+  const orbited = await snapshot();
+  assert.ok(Math.hypot(orbited.centers['#5f8ed6'][0] - panned.centers['#5f8ed6'][0],
+    orbited.centers['#5f8ed6'][1] - panned.centers['#5f8ed6'][1]) > 2,
+  'After panning, rotation orbits a new 3D center instead of the selected camera');
+  await page.mouse.wheel(0, -240);
+  await settle();
+  const zoomed = await snapshot();
+  assert.ok(zoomed.right - zoomed.left > orbited.right - orbited.left, 'Wheel up zooms in');
+  await page.mouse.wheel(0, 240);
+  await settle();
+  const zoomedOut = await snapshot();
+  assert.ok(Math.abs((zoomedOut.right - zoomedOut.left) - (orbited.right - orbited.left)) <= 1, 'Wheel down zooms out');
+  await page.mouse.move(50, 50);
+  await settle();
+  assert.deepEqual(await snapshot(), zoomedOut, 'Releasing the mouse ends dragging');
+  await reference.click();
+  await settle();
+  assert.deepEqual(await snapshot(), selected, 'Clicking the selected serial resets the translated orbit center');
+  // Full vertical revolutions must pass through inversion and return without a pole limit.
+  for (let turn = 0; turn < 4; turn++) {
+    await drag('right', 0, 180);
+    if (turn === 1) {
+      const inverted = await snapshot();
+      assert.ok((inverted.centers['#4fa574'][1] - inverted.viewportCenter[1]) *
+        (selected.centers['#4fa574'][1] - selected.viewportCenter[1]) < 0, 'Vertical rotation passes 180 degrees');
+    }
+  }
+  const fullTurn = await snapshot();
+  assert.ok(Math.hypot(...fullTurn.centers['#4fa574'].map((value, index) => value - selected.centers['#4fa574'][index])) < 0.01,
+    'A full vertical turn returns to the starting orientation');
+  await reference.click();
+  await settle();
+  await drag('right', 0, 180);
+  await drag('right', 180, 0);
+  const afterTilt = await snapshot();
+  assert.ok(Math.abs(afterTilt.centers['#4fa574'][1] - afterTilt.viewportCenter[1]) < 0.01,
+    'Horizontal rotation uses the screen vertical axis even after a vertical tilt');
+  await reference.click();
+  await settle();
+  await drag('right', 180, 0);
+  await drag('right', 0, 180);
+  const afterTurn = await snapshot();
+  assert.ok(Math.abs(afterTurn.centers['#4fa574'][0] - afterTurn.viewportCenter[0]) < 0.01,
+    'Vertical rotation uses the screen horizontal axis after a horizontal turn');
+  // Rotate around a camera under the cursor at a nonzero depth, away from the screen center.
+  await reference.click();
+  await settle();
+  await drag('right', 180, 0);
+  const beforeCursorOrbit = await snapshot();
+  await drag('right', 80, 40, beforeCursorOrbit.centers['#4fa574']);
+  const cursorOrbit = await snapshot();
+  assert.ok(Math.hypot(...cursorOrbit.centers['#4fa574'].map((value, index) => value - beforeCursorOrbit.centers['#4fa574'][index])) < 2,
+    'The point under the cursor stays anchored while orbiting');
+  assert.ok(Math.hypot(...cursorOrbit.centers['#5f8ed6'].map((value, index) => value - beforeCursorOrbit.centers['#5f8ed6'][index])) > 5,
+    'Other cameras rotate around the cursor point');
+  await reference.click();
+  await settle();
+  await page.screenshot({ path: '/artifacts/mccs-3d-mouse-controls.png', fullPage: true });
+  await page.getByRole('button', { name: 'Close 3D view', exact: true }).click();
+  await navigate('Record');
+  const frameButton = page.getByRole('button', { name: 'Record frame', exact: true });
+  const waitForRecordActions = () => page.waitForFunction(() =>
+    document.querySelector('.record-frame-button')?.disabled === false &&
+    document.querySelector('.record-button.capture-button')?.disabled === false);
+  const assertThemeActions = async (theme) => {
+    await waitForRecordActions();
+    const bag = page.getByRole('button', { name: 'Start ROS bag', exact: true });
+    const style = await visualStyle(frameButton);
+    assert.equal(style.backgroundColor, theme === 'dark' ? 'rgb(74, 80, 86)' : 'rgb(49, 85, 66)');
+    assert.deepEqual(await visualStyle(bag), style);
+    const accent = await bag.locator('.button-record-dot').evaluate((dot) => getComputedStyle(dot).backgroundColor);
+    assert.equal(accent, 'rgb(245, 139, 129)');
+    assert.equal(await frameButton.locator('svg').evaluate((icon) => getComputedStyle(icon).color), accent);
+    await navigate('Calibration');
+    await page.getByLabel('Capture delay (seconds)', { exact: true }).fill('10');
+    await page.waitForFunction(() => {
+      const buttons = [...document.querySelectorAll('.calibration-start-button')];
+      return buttons.length === 2 && buttons.every((button) => !button.disabled);
+    });
+    for (const action of ['Run calibration', 'Quick validation']) {
+      const button = page.getByRole('button', { name: action, exact: true });
+      assert.ok(await button.isEnabled());
+      assert.deepEqual(await visualStyle(button), style);
+      assert.equal(await button.locator('svg').evaluate((icon) => getComputedStyle(icon).color), accent);
+    }
+    await page.screenshot({ path: `/artifacts/mccs-calibration-actions-${theme}.png`, fullPage: true });
+    await navigate('Record');
+    await waitForRecordActions();
+  };
+  await assertThemeActions('dark');
+  await page.screenshot({ path: '/artifacts/mccs-record-actions-dark.png', fullPage: true });
+  await page.getByRole('button', { name: 'Switch to light mode', exact: true }).click();
+  await assertThemeActions('light');
+  await page.screenshot({ path: '/artifacts/mccs-record-actions-light.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('PASS: shared controls and terminal output in all tabs; offline/online/partial state, pending requests, rejection, monitoring recovery, mobile layout');
+  console.log('PASS: camera controls/countdown; cursor-anchored 3D orbit, unrestricted vertical turns, screen-relative axes, stable reference selection, pan/zoom; shared action styles and red icons in both themes');
 } finally {
+  clearTimeout(captureTimer);
   await browser.close();
   server.closeAllConnections();
   await new Promise((done) => server.close(done));

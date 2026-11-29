@@ -54,7 +54,7 @@ try {
   await playback();
 
   // Acquisition controls are exercised with synthetic services by browser-camera-controls.mjs.
-  assert.ok(await page.getByRole('button', { name: 'Start stream', exact: true }).isDisabled());
+  assert.equal(await page.getByRole('button', { name: 'Start stream', exact: true }).count(), 0);
   assert.ok(await page.getByRole('button', { name: 'Stop stream', exact: true }).isEnabled());
   assert.equal((await page.request.get('/healthz')).status(), 200);
   await page.waitForTimeout(1000);

@@ -27,7 +27,14 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     return path;
   };
   const preview = await mock('preview', `import {createServer} from 'node:http';
-    const server=createServer((request,response)=>{response.setHeader('Content-Type','application/json');response.end(JSON.stringify(request.url==='/api/cameras'?{cameras:[{id:'101',online:true,width:160,height:120,input_fps:60}]}:{status:'ok'}))});
+    let online=2;
+    const server=createServer((request,response)=>{
+      if(request.url==='/api/fixture/offline')online=0;
+      if(request.url==='/api/fixture/partial')online=1;
+      if(request.url==='/api/fixture/online')online=2;
+      response.setHeader('Content-Type','application/json');
+      response.end(JSON.stringify(request.url==='/api/cameras'?{cameras:['101','202'].map((id,index)=>({id,online:index<online,publisher_count:1,width:160,height:120,input_fps:index<online?60:0}))}:{status:'ok'}));
+    });
     server.listen(Number(process.env.STREAMER_PORT),'127.0.0.1');
     process.on('SIGTERM',()=>{server.closeAllConnections();server.close(()=>process.exit(0))});`);
   const recorder = await mock('bag-recorder', `import {mkdirSync,writeFileSync} from 'node:fs';
@@ -41,6 +48,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     const frame=process.argv[2]==='--frame',offset=frame?1:0;
     const config=JSON.parse(readFileSync(process.argv[2+offset]));
     const directory=process.argv[3+offset];
+    writeFileSync(directory+'.started-at',String(Date.now()));
     if(config.__wait){process.on('SIGTERM',()=>process.exit(1));setInterval(()=>{},1000)}else{
     mkdirSync(directory);if(!frame)mkdirSync(directory+'/images');
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/wAAAABJRU5ErkJggg==','base64');
@@ -80,6 +88,36 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
       assert.ok(Date.now() < deadline); await pause(50);
     }
   };
+  // Publisher presence alone is insufficient: these actions require incoming images.
+  const previewDeadline = Date.now() + 5000;
+  while (!(await get('/healthz')).streaming) {
+    assert.ok(Date.now() < previewDeadline, 'Preview fixture became ready');
+    await pause(20);
+  }
+  await get('/api/fixture/offline');
+  for (const action of ['run', 'validate']) {
+    const response = await post(`/local-api/calibration/${action}`, { delaySeconds: 0 });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /offline ROS 2 topics/);
+  }
+  for (const action of ['start', 'stop']) {
+    const response = await post(`/local-api/camera-stream/${action}`);
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /no images are arriving/);
+  }
+  const offlineFrame = await post('/local-api/recorder/frame');
+  assert.equal(offlineFrame.status, 400);
+  assert.match((await offlineFrame.json()).error, /Cannot record frame.*offline ROS 2 topics/);
+  assert.equal((await get('/local-api/recorder/status')).frameCapturing, false);
+  assert.equal((await get('/local-api/calibration/status')).running, false);
+  await get('/api/fixture/partial');
+  const partial = await post('/local-api/calibration/run', { delaySeconds: 0 });
+  assert.equal(partial.status, 400);
+  assert.match((await partial.json()).error, /camera_202/);
+  const partialFrame = await post('/local-api/recorder/frame');
+  assert.equal(partialFrame.status, 400);
+  assert.match((await partialFrame.json()).error, /camera_202/);
+  await get('/api/fixture/online');
   assert.equal((await post('/local-api/recorder/start', { name: '..' })).status, 400);
   const sources = await get('/local-api/recorder/config');
   assert.equal(sources.topics.filter(topic => topic.camera).length, 2);
@@ -89,7 +127,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal(recording.status, 200);
   assert.equal((await recording.json()).ready, true);
   assert.equal((await post('/local-api/recorder/start', { name: 'other' })).status, 400);
-  assert.equal((await post('/local-api/calibration/run')).status, 400);
+  assert.equal((await post('/local-api/calibration/run', { delaySeconds: 0 })).status, 400);
   const bagState = await get('/local-api/recorder/status');
   assert.deepEqual(bagState.session.topics, ['/imu']);
   assert.match(bagState.session.name, /^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/);
@@ -115,9 +153,24 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   frozenClock = null;
   assert.equal((await post('/local-api/recorder/start', { name: 'not-a-timestamp' })).status, 400);
   assert.equal((await post('/local-api/recorder/start', { name: 'bad', saveDirectory: root })).status, 400);
+  for (const delaySeconds of [-1, 301, 0.5, '1']) {
+    assert.equal((await post('/local-api/calibration/run', { delaySeconds })).status, 400);
+  }
   for (let index = 0; index < 2; index++) {
-    assert.equal((await post('/local-api/calibration/run')).status, 202);
+    const requestedAt = Date.now();
+    assert.equal((await post('/local-api/calibration/run', { delaySeconds: index === 0 ? 1 : 0 })).status, 202);
+    if (index === 0) {
+      const waiting = await get('/local-api/calibration/status');
+      assert.equal(waiting.stages.capture, 'pending');
+      assert.ok(waiting.captureStartsAt > waiting.serverTime);
+      await pause(200);
+      const prepared = await get('/local-api/calibration/status');
+      if (prepared.sessionDirectory)
+        assert.ok(!(await readdir(prepared.sessionDirectory)).includes('capture.started-at'), 'Capture must wait for the delay');
+    }
     const state = await finished();
+    if (index === 0) assert.ok(Number(await readFile(join(state.sessionDirectory, 'capture.started-at'), 'utf8')) >= requestedAt + 1000);
+    assert.equal(state.captureStartsAt, null);
     assert.equal(state.result.success, true, JSON.stringify(state));
     assert.equal(state.result.resultAvailable, true);
     assert.deepEqual(Object.values(state.stages), ['success', 'success', 'success']);
@@ -126,9 +179,42 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal((await readdir(join(data, 'logs/archive'))).length, 1);
   assert.equal((await fetch(base + '/local-api/calibration/result')).status, 200);
   assert.equal((await fetch(base + '/local-api/calibration/latest-json', { method: 'HEAD' })).status, 200);
+  // Quick validation ignores the capture delay, even if a client supplies one.
+  assert.equal((await post('/local-api/calibration/validate', { delaySeconds: 300 })).status, 202);
+  const quick = await finished();
+  assert.equal(quick.result.success, true);
+  assert.equal(quick.captureStartsAt, null);
+  assert.equal(quick.stages.capture, 'pending');
+  assert.equal(quick.stages.calibrate, 'pending');
+  assert.equal(quick.stages.validate, 'success');
+  // The default countdown reserves calibration and can be cancelled without capture.
+  assert.equal((await post('/local-api/calibration/run')).status, 202);
+  let waiting = await get('/local-api/calibration/status');
+  assert.ok(waiting.captureStartsAt - waiting.serverTime > 9000, 'Default delay is 10 seconds');
+  assert.ok(waiting.captureStartsAt - waiting.serverTime <= 10000);
+  assert.equal((await post('/local-api/calibration/run', { delaySeconds: 0 })).status, 400);
+  assert.equal((await post('/local-api/recorder/start')).status, 400);
+  assert.equal((await post('/local-api/recorder/frame')).status, 400);
+  const cancelledAt = Date.now();
+  assert.equal((await post('/local-api/calibration/cancel')).status, 200);
+  assert.ok(Date.now() - cancelledAt < 1000, 'Cancelling must not wait for the countdown');
+  waiting = await finished();
+  assert.equal(waiting.captureStartsAt, null);
+  assert.match(waiting.result.error, /cancelled/);
+  assert.equal(waiting.stages.capture, 'pending');
+  assert.ok(!(await readdir(waiting.sessionDirectory)).includes('capture.started-at'));
+  assert.equal(await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8'), published);
+  // Topics disappearing during the countdown must prevent the capture process.
+  assert.equal((await post('/local-api/calibration/run', { delaySeconds: 1 })).status, 202);
+  await get('/api/fixture/offline');
+  const lostTopics = await finished();
+  assert.equal(lostTopics.result.success, false);
+  assert.match(lostTopics.result.error, /offline ROS 2 topics/);
+  assert.ok(!(await readdir(lostTopics.sessionDirectory)).includes('capture.started-at'));
+  await get('/api/fixture/online');
   for (const broken of [{ __missingPng: true }, { __invalidPng: true }]) {
     await writeFile(configPath, JSON.stringify({ ...config, ...broken }));
-    await post('/local-api/calibration/run');
+    await post('/local-api/calibration/run', { delaySeconds: 0 });
     const incomplete = await finished();
     assert.equal(incomplete.result.success, false);
     assert.equal(incomplete.stages.capture, 'error');
@@ -137,7 +223,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal(await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8'), published);
   }
   await writeFile(configPath, JSON.stringify({ ...config, __reject: true }));
-  await post('/local-api/calibration/run');
+  await post('/local-api/calibration/run', { delaySeconds: 0 });
   const failed = await finished();
   assert.equal(failed.result.success, false);
   assert.equal(failed.result.resultAvailable, true);
@@ -145,7 +231,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal(await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8'), published);
   assert.equal((await readdir(join(data, 'logs/archive'))).length, 1);
   await writeFile(configPath, JSON.stringify({ ...config, __wait: true }));
-  await post('/local-api/calibration/run');
+  await post('/local-api/calibration/run', { delaySeconds: 0 });
   await pause(100);
   assert.equal((await post('/local-api/recorder/start', { name: 'blocked' })).status, 400);
   assert.equal((await post('/local-api/recorder/frame')).status, 400);

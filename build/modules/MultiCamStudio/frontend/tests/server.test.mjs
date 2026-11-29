@@ -29,7 +29,10 @@ test('GUI startup, camera service calls, preview lifecycle, crash recovery and c
   const executable = join(directory, 'preview.mjs');
   await writeFile(executable, `#!${process.execPath}
 import { createServer } from 'node:http';
+let online = true;
 const server = createServer((request, response) => {
+  if (request.url === '/api/fixture/offline') online = false;
+  if (request.url === '/api/fixture/online') online = true;
   if (request.url === '/api/crash') { response.end('crashing'); setTimeout(() => process.exit(2), 10); return; }
   if (request.url.endsWith('/stream')) {
     response.writeHead(200, {'Content-Type': 'application/x-flir-fmp4'});
@@ -38,7 +41,7 @@ const server = createServer((request, response) => {
     response.on('close',() => clearInterval(timer)); return;
   }
   response.writeHead(200, {'Content-Type':'application/json'});
-  response.end(JSON.stringify(request.url === '/api/cameras' ? {cameras:[{id:'123',online:true,input_fps:60,stream_fps:30}]} : {status:'ok'}));
+  response.end(JSON.stringify(request.url === '/api/cameras' ? {cameras:[{id:'123',online,publisher_count:1,input_fps:online?60:0,stream_fps:30}]} : {status:'ok'}));
 });
 server.listen(Number(process.env.STREAMER_PORT),'127.0.0.1');
 console.log('mock preview ready');
@@ -86,6 +89,14 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   assert.match(calls[0].message, /"--service","\/test\/cameras","--running","false"/);
   assert.match(calls[1].message, /"--running","true"/);
   assert.ok(controlStatus.logs.some((entry) => entry.message.includes('Camera acquisition changed')));
+  await get('/api/fixture/offline');
+  for (const action of ['start', 'stop']) {
+    const offline = await post(`/local-api/camera-stream/${action}`);
+    assert.equal(offline.status, 503);
+    assert.match((await offline.json()).error, /offline/);
+  }
+  assert.equal((await get('/local-api/camera-stream/status')).logs.filter((entry) => entry.message.includes('camera service args:')).length, 2);
+  await get('/api/fixture/online');
   await writeFile(cameraControlScript, "console.error('Camera driver unavailable'); process.exit(1);");
   const rejected = await post('/local-api/camera-stream/start');
   assert.equal(rejected.status, 502);
@@ -95,6 +106,7 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   assert.equal((await get('/healthz')).streaming, false);
   assert.match(await (await fetch(base)).text(), /MCCS GUI/);
   assert.equal((await fetch(base + '/api/cameras')).status, 503);
+  assert.equal((await post('/local-api/camera-stream/start')).status, 503);
   await app.start();
   assert.equal((await get('/healthz')).streaming, true);
   await fetch(base + '/api/crash');

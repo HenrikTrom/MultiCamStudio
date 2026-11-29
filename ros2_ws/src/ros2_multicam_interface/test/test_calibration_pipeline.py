@@ -106,13 +106,13 @@ def main():
                 deadline = time.monotonic() + 15
                 while True:
                     try:
-                        if call('/healthz')['streaming']:
+                        if call('/healthz')['streaming'] and all(camera['online'] for camera in call('/api/cameras')['cameras']):
                             break
                     except (OSError, urllib.error.URLError):
                         pass
                     assert process.poll() is None and time.monotonic() < deadline
                     time.sleep(0.1)
-                call('/local-api/calibration/run', {})
+                call('/local-api/calibration/run', {'delaySeconds': 0})
                 state = finished()
                 assert state['result']['success'], state
                 assert all(value == 'success' for value in state['stages'].values()), state
@@ -134,7 +134,7 @@ def main():
                 time.sleep(1.1)
                 wrong_resolution.set()
                 time.sleep(0.2)
-                call('/local-api/calibration/run', {})
+                call('/local-api/calibration/run', {'delaySeconds': 0})
                 failed = finished()
                 assert not failed['result']['success'] and failed['stages']['capture'] == 'error', failed
                 assert 'resolution' in failed['result']['error'], failed

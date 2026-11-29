@@ -110,11 +110,12 @@ export function createWorkflows(options) {
   let nextLog = 1;
   let pipeline = null;
   let pipelineChild = null;
+  let endCaptureDelay = null;
   let cancelled = false;
   let latestCalibration = null;
   let previewPath = null;
   let calibration = { running: false, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
-    sessionDirectory: null, result: null, logs: [] };
+    captureStartsAt: null, sessionDirectory: null, result: null, logs: [] };
   const append = (target, stream, message) => {
     target.push({ id: nextLog++, stream, message });
     if (target.length > 2000) target.splice(0, target.length - 2000);
@@ -281,6 +282,7 @@ export function createWorkflows(options) {
     try {
       const values = await body(request);
       const config = await readConfig();
+      await requireCameraTopics(config, 'record frame');
       const session = await recordingPath(values.saveDirectory, 'frame_');
       const settingsDirectory = await writableDirectory(join(dataRoot, '.session-settings'));
       snapshot = join(settingsDirectory, randomUUID() + '.json');
@@ -318,19 +320,49 @@ export function createWorkflows(options) {
     }
     calibration.stages[id] = 'success';
   }
-  async function startCalibration(quick) {
+  async function waitForCapture() {
+    if (cancelled) throw new Error('Calibration cancelled');
+    const remaining = (calibration.captureStartsAt ?? 0) - Date.now();
+    if (remaining > 0) {
+      append(calibration.logs, 'stdout', `Capture starts in ${Math.ceil(remaining / 1000)} seconds`);
+      await new Promise((resolve) => {
+        const finish = () => { clearTimeout(timer); endCaptureDelay = null; resolve(); };
+        const timer = setTimeout(finish, remaining);
+        endCaptureDelay = finish;
+      });
+    }
+    calibration.captureStartsAt = null;
+    if (cancelled) throw new Error('Calibration cancelled');
+  }
+  async function requireCameraTopics(config, label) {
+    let metadata;
+    try { metadata = await options.cameraMetadata?.(); }
+    catch { throw new Error(`Cannot ${label}: ROS 2 camera monitoring is unavailable`); }
+    if (!Array.isArray(metadata?.cameras)) throw new Error(`Cannot ${label}: ROS 2 camera monitoring is unavailable`);
+    const offline = cameraTopics(config).filter(({ serial, topic }) => !metadata.cameras.some((camera) =>
+      (String(camera.id) === String(serial) || camera.topic === topic) && camera.online === true));
+    if (offline.length) throw new Error(`Cannot ${label}: offline ROS 2 topics: ${offline.map(({ topic }) => topic).join(', ')}. Images are required from every configured camera.`);
+  }
+  async function startCalibration(quick, delaySeconds = 10) {
+    if (!quick && (!Number.isInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > 300))
+      throw new Error('Capture delay must be a whole number between 0 and 300 seconds');
     await initialized;
+    if (closing) throw new Error('MCCS is shutting down');
+    if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
+    const config = await readConfig();
+    settingsValid(config, true);
+    const label = quick ? 'run quick validation' : 'run calibration';
+    await requireCameraTopics(config, label);
     if (closing) throw new Error('MCCS is shutting down');
     if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
     active = 'calibration'; cancelled = false;
     calibration = { running: true, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
+      captureStartsAt: quick || delaySeconds === 0 ? null : Date.now() + delaySeconds * 1000,
       sessionDirectory: null, result: null, logs: [] };
     pipeline = (async () => {
       let candidate = null;
       let validationDirectory = null;
       try {
-        const config = await readConfig();
-        settingsValid(config, true);
         const publishDirectory = await writableDirectory(config.savedir || join(dataRoot, 'logs'));
         const root = await writableDirectory(join(dataRoot, 'calibration'));
         const session = join(root, timestampName(now()));
@@ -347,6 +379,8 @@ export function createWorkflows(options) {
           if (!candidate) throw new Error('No calibration is available yet. Run a full calibration first.');
         } else {
           const capture = join(session, 'capture');
+          await waitForCapture();
+          await requireCameraTopics(config, label);
           await stage('capture', captureExecutable, [snapshot, capture]);
           let captured;
           try { captured = await pngCapture(capture, config.serial_numbers); }
@@ -392,6 +426,7 @@ export function createWorkflows(options) {
         }
         calibration.result.finishedAt = Date.now();
         try { await persistLatest(calibration.result); } catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration index: ' + error.message); }
+        calibration.captureStartsAt = null;
         calibration.running = false; active = null; pipeline = null;
       }
     })();
@@ -399,6 +434,7 @@ export function createWorkflows(options) {
   }
   async function cancelCalibration() {
     cancelled = true;
+    endCaptureDelay?.();
     await terminate(pipelineChild);
     if (pipeline) await pipeline;
   }
@@ -443,9 +479,11 @@ export function createWorkflows(options) {
         } else if (path === '/local-api/recorder/frame' && request.method === 'POST') {
           json(response, 200, await recordFrame(request));
         } else if (path === '/local-api/calibration/status' && request.method === 'GET') {
-          json(response, 200, { ...calibration, logs: calibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
+          json(response, 200, { ...calibration, serverTime: Date.now(),
+            logs: calibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
         } else if ((path === '/local-api/calibration/run' || path === '/local-api/calibration/validate') && request.method === 'POST') {
-          json(response, 202, await startCalibration(path.endsWith('/validate')));
+          const values = await body(request);
+          json(response, 202, await startCalibration(path.endsWith('/validate'), values?.delaySeconds));
         } else if (path === '/local-api/calibration/cancel' && request.method === 'POST') {
           await cancelCalibration(); json(response, 200, { running: false });
         } else if (path === '/local-api/calibration/latest-json' && ['GET', 'HEAD'].includes(request.method)) {

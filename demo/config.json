@@ -6,10 +6,10 @@
   "calibration": "data/example_calibration.json",
   "boardImage": "data/back_projected.jpg",
   "cameras": [
-    { "serial": "19037266", "video": "data/camera-1.mp4" },
-    { "serial": "19246521", "video": "data/camera-2.mp4" },
-    { "serial": "20174578", "video": "data/camera-3.mp4" },
-    { "serial": "19338645", "video": "data/camera-4.mp4" },
-    { "serial": "19421325", "video": "data/camera-5.mp4" }
+    { "serial": "19037266", "video": "data/1.mp4" },
+    { "serial": "19246521", "video": "data/2.mp4" },
+    { "serial": "20174578", "video": "data/3.mp4" },
+    { "serial": "19338645", "video": "data/4.mp4" },
+    { "serial": "19421325", "video": "data/5.mp4" }
   ]
 }

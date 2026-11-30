@@ -1,3 +1,4 @@
+import { apiFetch, demoMode } from "../api/runtime";
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 
@@ -13,7 +14,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
     const controller = new AbortController();
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", escape);
-    void fetch("/local-api/config", { signal: controller.signal }).then(async (response) => {
+    void apiFetch("/local-api/config", { signal: controller.signal }).then(async (response) => {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? "Could not load configuration");
       setConfig(payload);
@@ -38,7 +39,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             <dt>Preview limit</dt><dd>{config.ros.previewLimit} Hz per camera</dd>
             <dt>Camera IDs</dt><dd>{config.calibration.serial_numbers.join(", ")}</dd>
           </dl>
-          <p>To change camera IDs, edit <code>cfg/CameraCalibrationSettings.json</code>. Change ROS connection settings in <code>.env</code>, then restart the container.</p>
+          {demoMode ? <p>Prerecorded demo configuration. Recording and calibration are disabled.</p> : <p>To change camera IDs, edit <code>cfg/CameraCalibrationSettings.json</code>. Change ROS connection settings in <code>.env</code>, then restart the container.</p>}
         </>}
       </div>
       <footer><button className="primary-button" onClick={onClose}>Done</button></footer>

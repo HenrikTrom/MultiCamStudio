@@ -428,6 +428,14 @@ measured rates, missing-feed recovery, and Settings. Set
 `BASE_URL` to the running GUI and provide a writable `/artifacts` directory for
 the screenshot. These browser tests require camera publishers with valid images.
 
+`frontend/tests/browser-stream-compatibility.mjs` uses the same Playwright/Chrome
+environment and `MCCS_TEST_DIST`, with synthetic H.264 streams and no ROS or camera
+dependencies. It checks visible source videos, first-frame focus overlays,
+histograms, and standard/managed MediaSource selection. It simulates Safari's
+hidden-video restriction and managed streaming demand; it does not replace a
+physical iPad check. Set `MCCS_TEST_STREAMER` to the path of
+`camera_tab_ros2_web_streamer.cpp` to also test its embedded standalone viewer.
+
 ### Recording and calibration regression tests
 
 These tests use synthetic ROS publishers and temporary data directories; they

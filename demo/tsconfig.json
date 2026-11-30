@@ -1,0 +1,4 @@
+{
+  "extends": "../build/modules/MultiCamStudio/frontend/tsconfig.json",
+  "include": ["./*.ts", "../build/modules/MultiCamStudio/frontend/src"]
+}

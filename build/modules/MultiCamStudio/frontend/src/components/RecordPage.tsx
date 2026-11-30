@@ -1,3 +1,4 @@
+import { demoMode, demoReadOnlyReason } from "../api/runtime";
 import { useEffect, useRef, useState } from "react";
 import { Camera, CircleStop, Folder, HardDrive, ListChecks } from "lucide-react";
 import { getRecorderConfig, getRecorderStatus, makeLog, recordFrame, startRecorder, stopRecorder, type LogEntry } from "../api/backend";
@@ -54,6 +55,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
     return () => { active = false; window.clearTimeout(timer); };
   }, [onRecordingChange]);
   const toggle = async () => {
+    if (demoMode) return;
     setBusy(true); setError("");
     try {
       if (recording) { await stopRecorder(); onRecordingChange(false); }
@@ -62,6 +64,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
     finally { setBusy(false); }
   };
   const capture = async () => {
+    if (demoMode) return;
     if (captureError) { setError(`Cannot record frame: ${captureError}`); return; }
     setFrameBusy(true); setError("");
     try {
@@ -75,7 +78,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
   const capturing = frameBusy || status?.frameCapturing;
   const locked = busy || recording;
   const calibrationRunning = Boolean(status?.calibrationRunning);
-  const frameTopicError = captureError ? `Cannot record frame: ${captureError}` : "";
+  const frameTopicError = demoMode ? demoReadOnlyReason : captureError ? `Cannot record frame: ${captureError}` : "";
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">ROS data capture</p><h1>Record</h1>
       <p>Record selected topics in a ROS bag, or save one synchronized camera frame set.</p></div><CameraControls /></header>
@@ -94,7 +97,8 @@ export default function RecordPage({ recording, onRecordingChange }: {
           <Camera size={18} />{capturing ? "Capturing frame…" : "Record frame"}
         </button>
         <button className={recording ? "stop-button" : "record-button capture-button"}
-          disabled={busy || calibrationRunning || (!recording && (!config || !selected.size || !directory.trim()))} onClick={toggle}>
+          title={demoMode ? demoReadOnlyReason : undefined}
+          disabled={demoMode || busy || calibrationRunning || (!recording && (!config || !selected.size || !directory.trim()))} onClick={toggle}>
           {recording ? <CircleStop size={18} /> : <span className="capture-icon" aria-hidden="true"><span className="button-record-dot" /></span>}
           {busy ? "Please wait…" : recording ? "Stop recording" : "Start ROS bag"}
         </button>

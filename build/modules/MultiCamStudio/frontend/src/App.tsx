@@ -1,3 +1,4 @@
+import { demoMode } from "./api/runtime";
 import { useEffect, useState } from "react";
 import { Aperture, Camera, CircleDot, Moon, Radio, Settings, Sun } from "lucide-react";
 import RecordPage from "./components/RecordPage";
@@ -87,6 +88,10 @@ function Workspace() {
       </aside>
 
       <main className="main-content">
+        {demoMode && <div className="demo-banner" role="status" aria-label="Demo mode">
+          <strong>Demo mode</strong>
+          <span>Prerecorded videos and saved calibration. ROS bag recording, frame capture, and calibration are disabled.</span>
+        </div>}
         {activeTab === "camera" && <CameraPage />}
         {activeTab === "record" && <RecordPage recording={recording} onRecordingChange={setRecording} />}
         {activeTab === "calibration" && <CalibrationPage />}

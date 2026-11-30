@@ -776,7 +776,7 @@ const char* kPlayerHtml = R"HTML(<!doctype html>
     .controls{display:flex;align-items:center;gap:12px 18px;flex-wrap:wrap;padding:10px 12px;margin-bottom:18px;background:#181d21;border:1px solid #2c343a;border-radius:9px}
     .controls label{display:flex;align-items:center;gap:7px;color:#c9d1d6;white-space:nowrap}.controls input[type=range]{width:112px}.controls output{width:38px;color:#98a5ae;font-variant-numeric:tabular-nums}.controls input[type=color]{width:28px;height:24px;padding:0;border:0;background:none}
     article{background:#181d21;border:1px solid #2c343a;border-radius:10px;overflow:hidden;box-shadow:0 5px 20px #0005}
-    .title{display:flex;justify-content:space-between;padding:10px 12px}.viewport{position:relative;background:#060708;aspect-ratio:4/3}.viewport video,.viewport canvas{display:block;width:100%;height:100%;object-fit:contain}.viewport canvas{display:none;position:absolute;inset:0}.peaking .viewport.focus-ready canvas{display:block}.peaking .viewport.focus-ready video{visibility:hidden}
+    .title{display:flex;justify-content:space-between;padding:10px 12px}.viewport{position:relative;background:#060708;aspect-ratio:4/3}.viewport video,.viewport canvas{display:block;width:100%;height:100%;object-fit:contain}.viewport canvas{display:none;position:absolute;inset:0}.peaking .viewport.focus-ready canvas{display:block}/* Keep video visible beneath the overlay for Safari autoplay. */
     .error{color:#ff8f87}
   </style>
 </head>
@@ -784,8 +784,8 @@ const char* kPlayerHtml = R"HTML(<!doctype html>
   <header><h1>MCCS ROS 2 live view</h1><span id="summary">Connecting…</span></header>
   <section class="controls" aria-label="Focus peaking controls">
     <label><input id="peakEnabled" type="checkbox" checked> Focus peaking</label>
-    <label>Threshold <input id="peakThreshold" type="range" min="0.02" max="0.40" step="0.01" value="0.14"><output></output></label>
-    <label>Softness <input id="peakSoftness" type="range" min="0.01" max="0.20" step="0.01" value="0.05"><output></output></label>
+    <label>Threshold <input id="peakThreshold" type="range" min="0.02" max="0.40" step="0.01" value="0.35"><output></output></label>
+    <label>Softness <input id="peakSoftness" type="range" min="0.01" max="0.20" step="0.01" value="0.01"><output></output></label>
     <label>Opacity <input id="peakOpacity" type="range" min="0.10" max="1.00" step="0.05" value="0.85"><output></output></label>
     <label>Radius <input id="peakRadius" type="range" min="1" max="4" step="0.5" value="1"><output></output></label>
     <label>Max FPS <input id="peakFps" type="range" min="5" max="60" step="5" value="30"><output></output></label>
@@ -793,7 +793,7 @@ const char* kPlayerHtml = R"HTML(<!doctype html>
   </section>
   <main class="grid" id="grid"></main>
 <script>
-const focusPeaking={enabled:true,threshold:.14,softness:.05,opacity:.85,radius:1,maxFps:30,color:[1,.009,.009]};
+const focusPeaking={enabled:true,threshold:.35,softness:.01,opacity:.85,radius:1,maxFps:30,color:[1,.009,.009]};
 function bindFocusControls(){
   const bind=(id,key,digits=2)=>{const input=document.querySelector(id),output=input.nextElementSibling;const update=()=>{focusPeaking[key]=Number(input.value);output.value=Number(input.value).toFixed(digits)};input.addEventListener('input',update);update()};
   bind('#peakThreshold','threshold');bind('#peakSoftness','softness');bind('#peakOpacity','opacity');bind('#peakRadius','radius',1);bind('#peakFps','maxFps',0);
@@ -830,14 +830,14 @@ class FocusPeakingRenderer {
     try{const program=gl.createProgram();gl.attachShader(program,compile(gl.VERTEX_SHADER,vertex));gl.attachShader(program,compile(gl.FRAGMENT_SHADER,fragment));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));this.program=program;
       this.uniform={texel:gl.getUniformLocation(program,'uTexel'),threshold:gl.getUniformLocation(program,'uThreshold'),softness:gl.getUniformLocation(program,'uSoftness'),opacity:gl.getUniformLocation(program,'uOpacity'),radius:gl.getUniformLocation(program,'uRadius'),color:gl.getUniformLocation(program,'uPeakColor')};
       const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);const position=gl.getAttribLocation(program,'aPosition');gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0);
-      this.texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.texture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);viewport.classList.add('focus-ready');this.schedule();
+      this.texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,this.texture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);this.schedule();
     }catch(error){status.textContent=`Live · focus shader: ${error.message}`;status.className='status error'}
   }
   schedule(){if(this.video.requestVideoFrameCallback)this.video.requestVideoFrameCallback((now)=>this.draw(now));else requestAnimationFrame((now)=>this.draw(now))}
   draw(now){this.schedule();if(!this.gl||!focusPeaking.enabled||this.video.readyState<2)return;if(now-this.lastDraw<1000/focusPeaking.maxFps)return;this.lastDraw=now;
     const gl=this.gl,w=this.video.videoWidth,h=this.video.videoHeight;if(!w||!h)return;if(this.canvas.width!==w||this.canvas.height!==h){this.canvas.width=w;this.canvas.height=h;gl.viewport(0,0,w,h)}
     gl.useProgram(this.program);gl.bindTexture(gl.TEXTURE_2D,this.texture);try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,this.video)}catch(_){return}
-    gl.uniform2f(this.uniform.texel,1/w,1/h);gl.uniform1f(this.uniform.threshold,focusPeaking.threshold);gl.uniform1f(this.uniform.softness,focusPeaking.softness);gl.uniform1f(this.uniform.opacity,focusPeaking.opacity);gl.uniform1f(this.uniform.radius,focusPeaking.radius);gl.uniform3fv(this.uniform.color,focusPeaking.color);gl.drawArrays(gl.TRIANGLES,0,6);
+    gl.uniform2f(this.uniform.texel,1/w,1/h);gl.uniform1f(this.uniform.threshold,focusPeaking.threshold);gl.uniform1f(this.uniform.softness,focusPeaking.softness);gl.uniform1f(this.uniform.opacity,focusPeaking.opacity);gl.uniform1f(this.uniform.radius,focusPeaking.radius);gl.uniform3fv(this.uniform.color,focusPeaking.color);gl.drawArrays(gl.TRIANGLES,0,6);this.viewport.classList.add('focus-ready');
   }
 }
 async function sourceOpen(ms){if(ms.readyState==='open')return;await new Promise((ok,bad)=>{ms.addEventListener('sourceopen',ok,{once:true});ms.addEventListener('sourceclose',()=>bad(new Error('MediaSource closed')),{once:true})})}
@@ -846,13 +846,15 @@ async function playCamera(camera,video,status){
   const latest=current.cameras.find(item=>item.id===camera.id);
   if(!latest?.ready)throw new Error(latest?.error||'Waiting for images');
   camera.codec=latest.codec;
-  if(!window.MediaSource)throw new Error('This browser has no MediaSource support');
   const mime=`video/mp4; codecs="${camera.codec}"`;
-  if(!MediaSource.isTypeSupported(mime))throw new Error(`Unsupported codec ${camera.codec}`);
-  const ms=new MediaSource();const url=URL.createObjectURL(ms);video.src=url;await sourceOpen(ms);URL.revokeObjectURL(url);
+  const PreviewMediaSource=[window.MediaSource,window.ManagedMediaSource].find(source=>source?.isTypeSupported(mime));
+  if(!PreviewMediaSource)throw new Error(`Unsupported codec ${camera.codec}`);
+  video.disableRemotePlayback=PreviewMediaSource===window.ManagedMediaSource;
+  const ms=new PreviewMediaSource();const url=URL.createObjectURL(ms);video.src=url;video.play().catch(()=>{});await sourceOpen(ms);URL.revokeObjectURL(url);
   const sb=ms.addSourceBuffer(mime);sb.mode='segments';
   const appendQueue=[];let initAppended=false;
-  const pump=()=>{if(sb.updating||appendQueue.length===0||ms.readyState!=='open')return;const item=appendQueue.shift();try{sb.appendBuffer(item.data);if(item.init)initAppended=true}catch(e){status.textContent=e.message;status.className='status error'}};
+  const pump=()=>{if(sb.updating||appendQueue.length===0||ms.readyState!=='open'||ms.streaming===false)return;const item=appendQueue.shift();try{sb.appendBuffer(item.data);if(item.init)initAppended=true}catch(e){status.textContent=e.message;status.className='status error'}};
+  ms.addEventListener('startstreaming',pump);
   sb.addEventListener('updateend',()=>{
     if(video.buffered.length){const end=video.buffered.end(video.buffered.length-1);if(video.paused)video.play().catch(()=>{});if(end-video.currentTime>.35)video.currentTime=Math.max(0,end-.08);if(video.buffered.start(0)<end-3&&!sb.updating){try{sb.remove(0,end-2)}catch(_){}}}
     status.textContent='Live';pump();
@@ -875,7 +877,7 @@ async function main(){
   const response=await fetch('/api/cameras',{cache:'no-store'});if(!response.ok)throw new Error(`Camera API: HTTP ${response.status}`);const data=await response.json();
   document.querySelector('#summary').textContent=`${data.cameras.length} camera${data.cameras.length===1?'':'s'} · ROS 2 RGB8 · preview limit 30 Hz`;
   const grid=document.querySelector('#grid');
-  for(const camera of data.cameras){const card=document.createElement('article'),title=document.createElement('div'),name=document.createElement('strong'),status=document.createElement('span'),viewport=document.createElement('div'),video=document.createElement('video'),canvas=document.createElement('canvas');title.className='title';viewport.className='viewport';canvas.className='focus-canvas';name.textContent=`${camera.name} · ${camera.id}`;status.className='status';status.textContent='Connecting…';title.append(name,status);video.muted=true;video.autoplay=true;video.playsInline=true;canvas.setAttribute('aria-label',`${camera.name} focus-peaking preview`);viewport.append(video,canvas);card.append(title,viewport);grid.append(card);new FocusPeakingRenderer(video,canvas,viewport,status);(async()=>{while(true){try{await playCamera(camera,video,status)}catch(e){status.textContent='Waiting for images · '+e.message;status.className='status error'}await new Promise(r=>setTimeout(r,2000))}})()}
+  for(const camera of data.cameras){const card=document.createElement('article'),title=document.createElement('div'),name=document.createElement('strong'),status=document.createElement('span'),viewport=document.createElement('div'),video=document.createElement('video'),canvas=document.createElement('canvas');title.className='title';viewport.className='viewport';canvas.className='focus-canvas';name.textContent=`${camera.name} · ${camera.id}`;status.className='status';status.textContent='Connecting…';title.append(name,status);video.muted=true;video.defaultMuted=true;video.autoplay=true;video.playsInline=true;canvas.setAttribute('aria-label',`${camera.name} focus-peaking preview`);viewport.append(video,canvas);card.append(title,viewport);grid.append(card);new FocusPeakingRenderer(video,canvas,viewport,status);(async()=>{while(true){try{await playCamera(camera,video,status)}catch(e){status.textContent='Waiting for images · '+e.message;status.className='status error'}await new Promise(r=>setTimeout(r,2000))}})()}
 }
 main().catch(e=>{document.querySelector('#summary').textContent=e.message;document.querySelector('#summary').className='error'});
 </script>

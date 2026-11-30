@@ -1,3 +1,4 @@
+import { demoMode } from "../api/runtime";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Play, Square } from "lucide-react";
 import { getCameraStreamStatus, loadCameras, makeLog, startCameraStream, stopCameraStream,
@@ -101,9 +102,9 @@ export function useCameraService() {
 }
 
 export function CameraControls() {
-  const { cameras, rosDomainId, onlineCount, busy, error, streamError, change } = useCameraService();
-  const running = onlineCount > 0;
-  const blockedReason = streamError ? `Cannot ${running ? "stop" : "start"} stream: ${streamError}` : "";
+  const { cameras, rosDomainId, onlineCount, streaming, busy, error, streamError, change } = useCameraService();
+  const running = demoMode ? streaming : onlineCount > 0;
+  const blockedReason = !demoMode && streamError ? `Cannot ${running ? "stop" : "start"} stream: ${streamError}` : "";
   return <div className="camera-service-controls">
     <div className="header-status" role="status">
       <span className={running ? "status-pulse" : "status-pulse offline"} />

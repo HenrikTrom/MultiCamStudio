@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { attachDemoVideo, demoMode } from "../api/runtime";
 import type { Camera } from "../api/backend";
 
 export type FocusPeakingSettings = {
@@ -85,8 +86,16 @@ export default function CameraStream({
     const video = videoRef.current;
     if (!video) return;
     if (!enabled) return;
+    // Set the properties before attaching a source, including on Safari where
+    // muted inline playback is required for previews to start automatically.
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    if (demoMode) return attachDemoVideo(video, camera.source, onStatus);
     const mime = `video/mp4; codecs="${camera.codec}"`;
-    if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {
+    const managed = (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
+    const PreviewMediaSource = [window.MediaSource, managed].find((source) => source?.isTypeSupported(mime));
+    if (!PreviewMediaSource) {
       const codec = camera.codec.startsWith("hvc1") ? "HEVC/H.265" : "H.264";
       onStatus(`This browser/device cannot play ${codec} previews.`, true);
       return;
@@ -98,9 +107,13 @@ export default function CameraStream({
       controller.signal.addEventListener("abort", cancel, { once: true });
       let objectUrl = "";
       try {
-        const mediaSource = new MediaSource();
+        const mediaSource: MediaSource & { readonly streaming?: boolean } = new PreviewMediaSource();
+        // ManagedMediaSource will not open in Safari without an AirPlay
+        // alternative unless remote playback is disabled.
+        video.disableRemotePlayback = PreviewMediaSource === managed;
         objectUrl = URL.createObjectURL(mediaSource);
         video.src = objectUrl;
+        void video.play().catch(() => undefined);
         await waitForMediaSource(mediaSource, connection.signal);
         const sourceBuffer = mediaSource.addSourceBuffer(mime);
         sourceBuffer.mode = "segments";
@@ -109,7 +122,7 @@ export default function CameraStream({
         let initAppended = false;
 
         const pump = () => {
-          if (sourceBuffer.updating || appendQueue.length === 0 || mediaSource.readyState !== "open") return;
+          if (sourceBuffer.updating || appendQueue.length === 0 || mediaSource.readyState !== "open" || mediaSource.streaming === false) return;
           const item = appendQueue.shift();
           if (!item) return;
           try {
@@ -119,6 +132,7 @@ export default function CameraStream({
             onStatus(error instanceof Error ? error.message : "Could not append video data", true);
           }
         };
+        mediaSource.addEventListener("startstreaming", pump);
         sourceBuffer.addEventListener("updateend", () => {
           if (video.buffered.length > 0) {
             const end = video.buffered.end(video.buffered.length - 1);
@@ -268,6 +282,7 @@ export default function CameraStream({
         radius: gl.getUniformLocation(program, "uRadius"), color: gl.getUniformLocation(program, "uPeakColor"),
       };
       let lastDraw = 0;
+      let rendered = false;
       const draw = (now: number) => {
         animation = requestAnimationFrame(draw);
         const settings = focusRef.current;
@@ -290,8 +305,11 @@ export default function CameraStream({
         gl.uniform1f(uniforms.radius, settings.radius);
         gl.uniform3f(uniforms.color, ((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
+        if (!rendered) {
+          rendered = true;
+          setFocusReady(true);
+        }
       };
-      setFocusReady(true);
       animation = requestAnimationFrame(draw);
     } catch (error) {
       setFocusReady(false);
@@ -347,7 +365,7 @@ export default function CameraStream({
 
   return (
     <>
-      <video ref={videoRef} muted autoPlay playsInline className={enabled && focus.enabled && focusReady ? "focus-source" : ""} />
+      <video ref={videoRef} muted autoPlay playsInline />
       <canvas ref={canvasRef} className={enabled && focus.enabled && focusReady ? "focus-canvas active" : "focus-canvas"} />
     </>
   );

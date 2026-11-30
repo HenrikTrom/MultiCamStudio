@@ -1,0 +1,15 @@
+{
+  "rosDomainId": "0",
+  "width": 1024,
+  "height": 768,
+  "fps": 30,
+  "calibration": "data/example_calibration.json",
+  "boardImage": "data/calibration-board.png",
+  "cameras": [
+    { "serial": "19037266", "video": "data/camera-1.mp4" },
+    { "serial": "19246521", "video": "data/camera-2.mp4" },
+    { "serial": "20174578", "video": "data/camera-3.mp4" },
+    { "serial": "19338645", "video": "data/camera-4.mp4" },
+    { "serial": "19421325", "video": "data/camera-5.mp4" }
+  ]
+}

@@ -1,3 +1,4 @@
+import { apiFetch, assetUrl, demoMode, demoReadOnlyReason } from "../api/runtime";
 import { useEffect, useRef, useState } from "react";
 import { Box, Check, ChevronRight, CircleX, Copy, Film, Image, LoaderCircle, Play } from "lucide-react";
 import { calibrationCommand, getCalibrationStatus, calibrationGuideUrl, calibrationResultUrl,
@@ -22,6 +23,7 @@ export default function CalibrationPage() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [latestAvailable, setLatestAvailable] = useState(false);
   const [guideExpanded, setGuideExpanded] = useState(false);
+  const [previewMissing, setPreviewMissing] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [show3D, setShow3D] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -60,7 +62,7 @@ export default function CalibrationPage() {
     const poll = async () => {
       try {
         const value = await getCalibrationStatus(after.current);
-        const available = (await fetch(latestCalibrationJsonUrl, { method: "HEAD", cache: "no-store" })).ok;
+        const available = (await apiFetch(latestCalibrationJsonUrl, { method: "HEAD", cache: "no-store" })).ok;
         if (!active) return;
         setConnectionError(""); applyStatus(value); setLatestAvailable(available);
         if (value.logs.length) {
@@ -75,6 +77,7 @@ export default function CalibrationPage() {
     return () => { active = false; window.clearTimeout(timer); };
   }, []);
   const command = async (action: "run" | "validate" | "cancel") => {
+    if (demoMode) { setError(demoReadOnlyReason); return; }
     if (action !== "cancel" && captureError) {
       setError(`Cannot ${action === "run" ? "run calibration" : "run quick validation"}: ${captureError}`);
       return;
@@ -88,14 +91,14 @@ export default function CalibrationPage() {
   };
   const copy = async () => {
     try {
-      const response = await fetch(latestCalibrationJsonUrl);
+      const response = await apiFetch(latestCalibrationJsonUrl);
       if (!response.ok) throw new Error("No calibration available");
       await navigator.clipboard.writeText(await response.text()); setCopied(true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not copy calibration"); }
   };
   const running = busy || status?.running;
-  const runError = captureError ? `Cannot run calibration: ${captureError}` : "";
-  const validationError = captureError ? `Cannot run quick validation: ${captureError}` : "";
+  const runError = demoMode ? demoReadOnlyReason : captureError ? `Cannot run calibration: ${captureError}` : "";
+  const validationError = demoMode ? demoReadOnlyReason : captureError ? `Cannot run quick validation: ${captureError}` : "";
   const showCountdown = Boolean(status?.running && status.captureStartsAt != null && countdown && countdown > 0);
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Calibration</h1>
@@ -124,13 +127,13 @@ export default function CalibrationPage() {
       <section className="surface settings-card">
         <div className="section-title"><div className="title-icon"><Film size={19} /></div><div><h2>Calibration guide</h2><p>Move the board through different positions and angles, visible in every camera.</p></div></div>
         <button className={`gif-placeholder expandable${guideExpanded ? " fullscreen" : ""}`} onClick={() => setGuideExpanded(!guideExpanded)}>
-          <img className="calibration-guide-gif" src={calibrationGuideUrl} alt="Move the calibration board through the camera views" />
+          <img className="calibration-guide-gif" src={assetUrl(calibrationGuideUrl)} alt="Move the calibration board through the camera views" />
         </button>
         <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, capture starts when synchronized frames arrive. Keep the board visible for live validation after capture.</p>
         {status?.captureProgress && status.running && <p className="recorder-note">Captured {status.captureProgress.frames} / {status.captureProgress.target_frames} synchronized image sets.</p>}
         <div className="form-stack calibration-delay">
           <label>Capture delay (seconds)<input type="number" min="0" max="300" step="1"
-            value={Number.isNaN(captureDelay) ? "" : captureDelay} disabled={Boolean(running)}
+            value={Number.isNaN(captureDelay) ? "" : captureDelay} disabled={demoMode || Boolean(running)}
             aria-invalid={!validDelay(captureDelay)} aria-describedby="capture-delay-hint"
             onChange={(event) => setCaptureDelay(event.currentTarget.valueAsNumber)} /></label>
           <small id="capture-delay-hint" className={validDelay(captureDelay) ? "recorder-note" : "settings-error"}>
@@ -146,15 +149,16 @@ export default function CalibrationPage() {
       </section>
       <section className="surface preview-card">
         <div className="section-title"><div className="title-icon"><Image size={19} /></div><div><h2>Validation preview</h2><p>Green: detected corners · Red: reprojected corners</p></div></div>
-        {status?.result?.resultAvailable && !status.running ? <button className={`validation-preview expandable${previewExpanded ? " fullscreen" : ""}`} onClick={() => setPreviewExpanded(!previewExpanded)}>
-          <img className="calibration-result" src={`${calibrationResultUrl}?v=${status.result.finishedAt ?? 0}`} alt="Calibration reprojection on the reference camera" />
+        {previewMissing && demoMode ? <div className="validation-preview"><p>Add the calibrated board image configured in demo/config.json.</p></div> : status?.result?.resultAvailable && !status.running ? <button className={`validation-preview expandable${previewExpanded ? " fullscreen" : ""}`} onClick={() => setPreviewExpanded(!previewExpanded)}>
+          <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${status.result.finishedAt ?? 0}`} alt="Calibration reprojection on the reference camera" onError={() => setPreviewMissing(true)} />
         </button> : <div className="validation-preview"><p>{running ? "Waiting for validation…" : "Run calibration or quick validation to check the result."}</p></div>}
-        {status?.result && !status.running && <p className={status.result.success ? "settings-success" : "settings-error"} role="status">
-          {status.result.success ? "Calibration validation passed." : status.result.error}
+        {status?.result && !status.running && !(demoMode && previewMissing) && <p className={status.result.success ? "settings-success" : "settings-error"} role="status">
+          {status.result.success ? (demoMode ? "Saved calibration preview · UI demo" : "Calibration validation passed.") : status.result.error}
         </p>}
         {status?.result?.report && <p className="recorder-note">Mean reprojection error: {status.result.report.mean_reprojection_error_px.toFixed(2)} px · {status.result.report.points} shared corners</p>}
         <div className="calibration-result-actions">
           <button className="secondary-button" disabled={!latestAvailable || Boolean(running)} onClick={() => setShow3D(true)}><Box size={15} />3D view</button>
+          {demoMode && !latestAvailable && <small className="recorder-note">Add a valid calibration JSON configured in demo/config.json to enable the 3D view.</small>}
           <button className="secondary-button" disabled={!latestAvailable || Boolean(running)} onClick={() => void copy()}><Copy size={15} />{copied ? "Copied" : "Copy calibration"}</button>
         </div>
       </section>

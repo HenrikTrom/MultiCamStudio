@@ -1,3 +1,4 @@
+import { demoMode } from "../api/runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Columns2, Columns3, Focus as FocusIcon, Grid2X2, Maximize2, Minimize2, RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { Camera } from "../api/backend";
@@ -142,7 +143,7 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
             <small>{camera.topic}</small>
           </div>
         )}
-        <div className={live ? "stream-badge" : "stream-badge offline"}><span />{live ? "LIVE" : camera.online && streaming ? "ONLINE" : "OFFLINE"}</div>
+        <div className={live ? "stream-badge" : "stream-badge offline"}><span />{live ? demoMode ? "DEMO" : "LIVE" : camera.online && streaming ? "ONLINE" : "OFFLINE"}</div>
         <span className="icon-overlay" aria-hidden="true">{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</span>
       </div>
       <div className="camera-histogram"><div><strong>Histogram</strong><span className="histogram-legend"><i className="luma" />Y<i className="red" />R<i className="green" />G<i className="blue" />B</span></div><Histogram data={histogram} /></div>
@@ -165,8 +166,8 @@ export default function CameraPage() {
   const { cameras: streamCameras, streaming, generation: streamGeneration, onlineCount } = useCameraService();
   const [focus, setFocus] = useState<FocusPeakingSettings>({
     enabled: true,
-    threshold: 0.14,
-    softness: 0.05,
+    threshold: 0.35,
+    softness: 0.01,
     opacity: 0.85,
     radius: 1,
     maxFps: 30,
@@ -207,7 +208,7 @@ export default function CameraPage() {
         <label className="focus-color">Color<input type="color" value={focus.color} onChange={(event) => setFocus((value) => ({ ...value, color: event.target.value }))} /></label>
       </section>
 
-      <p className="stream-explanation">{streaming ? `${onlineCount} of ${streamCameras.length} configured topics are delivering images. Frequencies are measured over 2 seconds; a topic is offline after 2 seconds without an image.` : "Preview monitoring is unavailable. Retrying automatically…"}</p>
+      <p className="stream-explanation">{demoMode ? "Five synchronized prerecorded camera views. Topic status and frequencies are illustrative." : streaming ? `${onlineCount} of ${streamCameras.length} configured topics are delivering images. Frequencies are measured over 2 seconds; a topic is offline after 2 seconds without an image.` : "Preview monitoring is unavailable. Retrying automatically…"}</p>
       <section className="camera-grid" style={{ "--columns": columns } as React.CSSProperties}>
         {streamCameras.map((camera) => <CameraTile camera={camera} focus={focus} streaming={streaming} key={`${camera.id}-${streamGeneration}`} />)}
       </section>

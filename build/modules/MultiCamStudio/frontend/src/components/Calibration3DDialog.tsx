@@ -1,3 +1,4 @@
+import { apiFetch } from "../api/runtime";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { X } from "lucide-react";
 import { latestCalibrationJsonUrl } from "../api/backend";
@@ -230,7 +231,7 @@ export default function Calibration3DDialog({ onClose }: { onClose: () => void }
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(latestCalibrationJsonUrl, { signal: controller.signal })
+    apiFetch(latestCalibrationJsonUrl, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Could not load calibration (HTTP ${response.status})`);
         return response.json() as Promise<CalibrationData>;

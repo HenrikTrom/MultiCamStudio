@@ -3,6 +3,8 @@
 A browser GUI for viewing ROS 2 Jazzy camera images, recording ROS bags and synchronized PNGs,
 and calibrating multi-camera setups.
 
+For a static showcase without ROS 2 or Docker, see the [GitHub Pages UI demo](demo/README.md).
+
 ![Overview](/content/output.gif)
 
 

@@ -1,3 +1,4 @@
+import { apiFetch } from "./runtime";
 export type Camera = {
   id: string;
   name: string;
@@ -37,7 +38,7 @@ type CameraResponse = {
 };
 
 export async function loadCameras(): Promise<Camera[]> {
-  const response = await fetch("/api/cameras", { cache: "no-store" });
+  const response = await apiFetch("/api/cameras", { cache: "no-store" });
   if (!response.ok) throw new Error(`Camera service returned HTTP ${response.status}`);
   const payload = (await response.json()) as CameraResponse;
   return payload.cameras.map((camera) => ({
@@ -52,7 +53,7 @@ export async function loadCameras(): Promise<Camera[]> {
 }
 
 async function changeCameraStream(action: "start" | "stop") {
-  const response = await fetch(`/local-api/camera-stream/${action}`, { method: "POST" });
+  const response = await apiFetch(`/local-api/camera-stream/${action}`, { method: "POST" });
   const payload = await response.json() as { requestedRunning?: boolean; error?: string };
   if (!response.ok) throw new Error(payload.error ?? `Could not ${action} cameras`);
   return Boolean(payload.requestedRunning);
@@ -74,14 +75,14 @@ export type EyeTrackerStatus = {
 };
 
 export async function getEyeTrackerStatus(): Promise<EyeTrackerStatus> {
-  const response = await fetch("/local-api/eye-trackers/status", { cache: "no-store" });
+  const response = await apiFetch("/local-api/eye-trackers/status", { cache: "no-store" });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error ?? "Could not check eye trackers");
   return payload as EyeTrackerStatus;
 }
 
 export async function getRecorderConfig() {
-  const response = await fetch("/local-api/recorder/config", { cache: "no-store" });
+  const response = await apiFetch("/local-api/recorder/config", { cache: "no-store" });
   if (!response.ok) throw new Error("Could not load camera and save-directory settings");
   return response.json() as Promise<{
     saveDirectory: string; cameras: Array<{ serial: string; topic: string; online: boolean; width: number; height: number; inputFps: number }>;
@@ -91,13 +92,13 @@ export async function getRecorderConfig() {
 }
 
 export async function getCameraStreamStatus(after = 0) {
-  const response = await fetch(`/local-api/camera-stream/status?after=${after}`, { cache: "no-store" });
+  const response = await apiFetch(`/local-api/camera-stream/status?after=${after}`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Camera stream status returned HTTP ${response.status}`);
   return response.json() as Promise<{ streaming: boolean; busy: boolean; service: string; rosDomainId: string; logs: ProcessLogLine[] }>;
 }
 
 export async function getRecorderStatus(after = 0) {
-  const response = await fetch(`/local-api/recorder/status?after=${after}`, { cache: "no-store" });
+  const response = await apiFetch(`/local-api/recorder/status?after=${after}`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Recorder status returned HTTP ${response.status}`);
   return response.json() as Promise<{
     recording: boolean;
@@ -115,7 +116,7 @@ export async function getRecorderStatus(after = 0) {
 export type FrameSession = { name: string; saveDirectory: string; outputDirectory: string; width: number; height: number };
 
 async function changeRecorder<T>(action: "start" | "stop" | "frame", values: object = {}): Promise<T> {
-  const response = await fetch(`/local-api/recorder/${action}`, {
+  const response = await apiFetch(`/local-api/recorder/${action}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values),
   });
   const payload = await response.json();
@@ -145,7 +146,7 @@ async function runCalibrationProcess(
   onLog: (message: string, stream: "stdout" | "stderr") => void,
   onStage: (stage: CalibrationStage, state: CalibrationStageState) => void,
 ): Promise<CalibrationResult> {
-  const response = await fetch(endpoint, { method: "POST" });
+  const response = await apiFetch(endpoint, { method: "POST" });
   if (!response.ok) {
     const value = await response.json();
     throw new Error(value.error ?? "Could not start calibration");
@@ -189,14 +190,14 @@ export type SettingsDocuments = {
 type SettingsError = { error?: string; details?: string[] };
 
 export async function loadSettings(): Promise<SettingsDocuments> {
-  const response = await fetch("/local-api/settings");
+  const response = await apiFetch("/local-api/settings");
   const payload = await response.json() as SettingsDocuments & SettingsError;
   if (!response.ok) throw new Error(payload.error ?? `Settings service returned HTTP ${response.status}`);
   return payload;
 }
 
 export async function saveSettings(settings: SettingsDocuments): Promise<void> {
-  const response = await fetch("/local-api/settings", {
+  const response = await apiFetch("/local-api/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(settings),
@@ -233,12 +234,12 @@ export type CalibrationStatus = {
   logs: ProcessLogLine[];
 };
 export async function getCalibrationStatus(after = 0): Promise<CalibrationStatus> {
-  const response = await fetch(`/local-api/calibration/status?after=${after}`, { cache: "no-store" });
+  const response = await apiFetch(`/local-api/calibration/status?after=${after}`, { cache: "no-store" });
   if (!response.ok) throw new Error("Calibration service unavailable");
   return response.json();
 }
 export async function calibrationCommand(action: "run" | "validate" | "cancel", delaySeconds?: number) {
-  const response = await fetch(`/local-api/calibration/${action}`, { method: "POST",
+  const response = await apiFetch(`/local-api/calibration/${action}`, { method: "POST",
     headers: { "Content-Type": "application/json" },
     body: action === "run" ? JSON.stringify({ delaySeconds }) : undefined });
   const value = await response.json();

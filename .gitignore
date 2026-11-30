@@ -1,5 +1,6 @@
 *.tar
 *.gz
+demo/dist/
 # Local ROS 2 development products
 ros2_ws/build/
 ros2_ws/install/

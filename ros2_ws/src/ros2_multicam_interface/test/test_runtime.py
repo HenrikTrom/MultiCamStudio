@@ -40,7 +40,7 @@ def main():
         settings = json.loads(Path('/home/docker/workspace/cfg/CameraCalibrationSettings.json').read_text())
         settings['serial_numbers'] = ['101', '202']
         settings['main_cam_serial'] = '101'
-        settings['savedir'] = str(data / 'logs')
+        settings['savedir'] = str(data / 'calibration')
         config.write_text(json.dumps(settings))
         port, streamer_port = free_port(), free_port()
         while streamer_port == port:

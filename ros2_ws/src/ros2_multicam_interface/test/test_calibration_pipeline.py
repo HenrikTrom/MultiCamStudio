@@ -75,7 +75,7 @@ def main():
         root = Path(temporary)
         data = root / 'data'; data.mkdir()
         config = root / 'settings.json'
-        config.write_text(json.dumps({'serial_numbers': ids, 'main_cam_serial': ids[0], 'savedir': str(data / 'logs'),
+        config.write_text(json.dumps({'serial_numbers': ids, 'main_cam_serial': ids[0], 'savedir': str(data / 'calibration'),
             'pattern_size_first': 11, 'pattern_size_second': 7, 'charuco_params_border_size': 1,
             'charuco_params_dict': 0, 'charuco_params_marker_border_pixel': 1,
             'charuco_params_marker_to_square_ratio': 0.75, 'charuco_params_square_size': 80}))
@@ -121,8 +121,17 @@ def main():
                 manifest = json.loads((capture / 'session.json').read_text())
                 assert manifest['capture_format'] == 'png' and manifest['frames'] == 18, manifest
                 assert len(list((capture / 'images').glob('*.png'))) == 18 * len(ids)
+                heatmaps = Path(state['sessionDirectory']) / 'heatmaps'
+                coverage = json.loads((heatmaps / 'summary.json').read_text())
+                assert len(coverage['cameras']) == len(ids)
+                for camera in coverage['cameras']:
+                    assert camera['detected_frames'] > 0 and camera['corner_observations'] > 0
+                    assert cv2.imread(str(heatmaps / camera['file'])) is not None
+                assert len(state['heatmaps']['cameras']) == len(ids)
                 assert not list(capture.rglob('*.mp4'))
-                published = data / 'logs/Calibration640x480.json'
+                published = Path(state['sessionDirectory']) / 'Calibration640x480.json'
+                assert not (data / 'logs').exists()
+                assert not (Path(state['sessionDirectory']) / 'logs').exists()
                 original = published.read_bytes()
                 assert json.loads(original)['image_width'] == 640
                 print('PASS: ROS capture -> unchanged native calibration -> live ROS reprojection', state['result']['report'], flush=True)
@@ -130,6 +139,7 @@ def main():
                 quick = finished()
                 assert quick['result']['success'], quick
                 assert quick['stages']['capture'] == quick['stages']['calibrate'] == 'pending'
+                assert quick['heatmaps'] == state['heatmaps']
                 print('PASS: quick ROS calibration validation', flush=True)
                 time.sleep(1.1)
                 wrong_resolution.set()

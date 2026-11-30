@@ -9,7 +9,9 @@ import { chromium } from 'playwright';
 const dist = resolve(process.env.MCCS_TEST_DIST || '/app-dist');
 const prefix = '/MultiCamStudio/';
 const requests = [];
-const serials = ['19037266', '19246521', '20174578', '19338645', '19421325'];
+const config = JSON.parse(await readFile(new URL('./config.json', import.meta.url), 'utf8'));
+const serials = config.cameras.map((camera) => camera.serial);
+const videoPaths = new Set(config.cameras.map((camera) => camera.video));
 let fixtures = false;
 let videoBytes;
 let imageBytes;
@@ -28,12 +30,12 @@ const server = createServer(async (request, response) => {
   try {
     let contents;
     if (!fixtures && relative.startsWith('data/')) { response.writeHead(404).end(); return; }
-    if (fixtures && /data\/camera-\d\.mp4$/.test(relative)) contents = videoBytes;
-    else if (fixtures && relative === 'data/calibration-board.png') contents = imageBytes;
-    else if (fixtures && relative === 'data/example_calibration.json') contents = Buffer.from(JSON.stringify(calibration));
+    if (fixtures && videoPaths.has(relative)) contents = videoBytes;
+    else if (fixtures && relative === config.boardImage) contents = imageBytes;
+    else if (fixtures && relative === config.calibration) contents = Buffer.from(JSON.stringify(calibration));
     else contents = await readFile(file);
     const type = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
-      '.json': 'application/json', '.mp4': 'video/mp4', '.png': 'image/png', '.gif': 'image/gif' }[extname(file)] || 'text/html';
+      '.json': 'application/json', '.mp4': 'video/mp4', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif' }[extname(file)] || 'text/html';
     const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes' };
     if (range) {
@@ -132,6 +134,16 @@ try {
     await page.getByRole('button', { name, exact: true }).evaluate((button) => { button.disabled = false; button.click(); button.disabled = true; });
   }
   await page.waitForFunction(() => document.querySelector('.calibration-result')?.naturalWidth > 0);
+  const heatmaps = page.getByRole('region', { name: 'Corner coverage heatmaps' });
+  await heatmaps.waitFor();
+  assert.equal(await heatmaps.locator('.calibration-heatmap').count(), config.cameras.length);
+  await page.waitForFunction(() => [...document.querySelectorAll('.calibration-heatmap img')].every((image) => image.naturalWidth > 0));
+  assert.match(await heatmaps.innerText(), /Inner: central image area\. Outer: the 10% border band/);
+  await heatmaps.getByRole('button', { name: `Enlarge corner coverage for camera ${serials[0]}` }).click();
+  await page.getByRole('button', { name: `Close corner coverage for camera ${serials[0]}` }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: `Close corner coverage for camera ${serials[0]}` }).waitFor({ state: 'hidden' });
+  await page.screenshot({ path: '/artifacts/demo-calibration-heatmaps.png', fullPage: true });
   await page.getByRole('button', { name: '3D view', exact: true }).click();
   await page.locator('.calibration-3d-canvas').waitFor();
   assert.equal(await page.locator('.camera-reference-tabs button').count(), 5);

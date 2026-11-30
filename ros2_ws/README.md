@@ -242,19 +242,33 @@ its `images` directory as well. They accept an explicit capture directory or use
 `CALIBRATION_OUTPUT_DIR` (default `${CALIBRATION_DATA}/calib_images`). Use a new
 directory on every capture; no stored images or videos are deleted automatically.
 
-Successful results are atomically copied to the configuration's `savedir` as
-`Calibration<width>x<height>.json`. That directory must be inside the mounted data
-folder (default `data/logs`). Existing results are backed up under `archive/`
-before replacement. `data/calibration/latest.json` identifies the published
-candidate and latest validation preview. Failed attempts retain their session
-artifacts and leave the published calibration intact.
+Calibration results are stored directly in
+`data/calibration/<timestamp>/Calibration<width>x<height>.json`, alongside
+`settings.json`, `result.json`, `capture/`, `heatmaps/`, and `validation/`.
+The native solver uses that timestamp directory as its `savedir`. Successful
+validation atomically updates `data/calibration/latest.json` to select the
+published result. Each attempt retains its own files; no shared `data/logs` copy
+or archive directory is needed. Failed attempts leave the published path intact.
 
 **Quick validation** checks the published calibration using new ROS images,
-without recapturing a dataset or solving again. Existing legacy
-`data/logs/Calibration<width>x<height>.json` files are also recognized. Calibration
-status and logs survive navigation between tabs. **Cancel calibration** stops
-the current process without publishing an incomplete result. The 3D view and
-Copy calibration actions use the latest published result.
+without recapturing a dataset or solving again. It records the validation in a
+new timestamp directory and keeps the existing calibration and heatmaps selected.
+Calibration status and logs survive navigation between tabs. **Cancel calibration**
+stops the current process without publishing an incomplete result. The 3D view
+and Copy calibration actions use the latest published result. If the index is
+missing, recovery selects a successful timestamped result, skipping failed attempts.
+
+For an older installation, migrate stored files once before starting the updated
+server:
+
+```sh
+python3 ros2_ws/src/ros2_multicam_interface/scripts/migrate_calibration_layout.py data
+```
+
+This moves session `logs/Calibration*.json` files up one level, retains unique
+legacy results from `data/logs` in folders named using their recorded timestamps,
+updates saved paths, and removes verified duplicate copies. It removes old log
+directories only when they are empty. Running it again is safe.
 
 The validation script can also run directly inside the container:
 
@@ -262,7 +276,7 @@ The validation script can also run directly inside the container:
 /opt/mccs/python/bin/python3 \
   /opt/mccs/ros2/lib/ros2_multicam_interface/check_calibration.py \
   "$CAMERA_CALIBRATION_FILE" /tmp/validation \
-  --calibration-file /home/docker/workspace/data/logs/Calibration1024x768.json
+  --calibration-file "/home/docker/workspace/data/calibration/<timestamp>/Calibration1024x768.json"
 ```
 
 ## APIs on the GUI port
@@ -388,6 +402,53 @@ docker compose up -d
 ```
 
 ## Tests
+
+### Recorded corner coverage heatmaps
+
+Every full calibration computes ChArUco corner coverage after synchronized PNG
+capture and before solving. Images and a machine-readable summary are saved in
+`data/calibration/<timestamp>/heatmaps/` as `cam<SERIAL>.png` and `summary.json`.
+`summary.json` contains the per-camera image filenames, detected-frame and corner
+counts, grid counts, and coverage percentages. The API reads it to discover the
+images and populate thumbnail statistics without repeating corner detection.
+They remain available if solving or validation fails. Quick validation retains
+the last recording's heatmaps rather than replacing them with a single live view.
+The GUI shows the recorded session and thumbnails below Calibration guide and
+Validation preview, above Calibration output. Click a thumbnail to enlarge it;
+click again or press Escape to close.
+
+The script uses the same board geometry, legacy ChArUco layout, dictionary, and
+marker border setting as ROS validation. A 32-column grid counts each frame at
+most once per cell, wherever actual pattern corners were detected. Brightness
+uses a scale from zero to all recorded frames. Grid coverage is the fraction of
+cells visited by any detected corner; border coverage uses cells whose centers
+lie in the outer 10% of the image. Black areas have no detected corner samples;
+the rectangle marks the border band. The plot labels the central region as
+Inner and the border band as Outer. Empty detections still produce a labeled
+heatmap, so a bad camera view is visible rather than omitted.
+
+To generate heatmaps for an existing recording without ROS, use Python with
+NumPy and OpenCV 4.7+ providing `cv2.aruco.CharucoDetector` (production pins 4.10):
+
+```sh
+python3 ros2_ws/src/ros2_multicam_interface/scripts/calibration_heatmaps.py \
+  data/calibration/<timestamp>
+```
+
+It reads the session's `settings.json` and `capture/images/` without changing
+the recordings or calibration parameters. `--settings` overrides the settings
+file and `--grid-columns` adjusts spatial binning. `--images` supplies an existing PNG
+directory for manual calibration runs. On startup, the API also
+discovers heatmaps generated offline in existing timestamp directories.
+
+The offline regression test generates real ChArUco images at the center and
+border, plus an empty camera view:
+
+```sh
+python3 ros2_ws/src/ros2_multicam_interface/test/test_calibration_heatmaps.py
+```
+
+### Streamer and workflow tests
 
 Synthetic ROS images verify rates, input validation, real HEVC/H.264 decoding, padded
 RGB rows, publisher-vs-image liveness, offline timeouts, and recovery:

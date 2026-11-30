@@ -46,8 +46,12 @@ using the IDs in `serial_numbers`; camera count changes need no native rebuild.
 The checked-in `cfg` and `data` directories are mounted automatically. To use
 other host directories, set `MCCS_CONFIG_DIR` and `MCCS_DATA_DIR` in `.env`; create
 those directories first and place the configuration JSON in the config directory.
-The calibration JSON's `savedir` uses the fixed container path
-`/home/docker/workspace/data/logs`, including when the host data directory changes.
+The calibration JSON's `savedir` is `/home/docker/workspace/data/calibration`.
+Each GUI run overrides it in its settings snapshot to
+`/home/docker/workspace/data/calibration/<timestamp>`, so the result JSON sits
+directly alongside `settings.json`, `capture/`, `heatmaps/`, and `validation/`.
+`data/calibration/latest.json` points to the latest published calibration; there
+is no separate `data/logs` copy.
 
 ## Build once and start
 

@@ -25,6 +25,7 @@ export default function CalibrationPage() {
   const [guideExpanded, setGuideExpanded] = useState(false);
   const [previewMissing, setPreviewMissing] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [expandedHeatmap, setExpandedHeatmap] = useState<string | null>(null);
   const [show3D, setShow3D] = useState(false);
   const [copied, setCopied] = useState(false);
   const [captureDelay, setCaptureDelay] = useState(() => {
@@ -37,6 +38,13 @@ export default function CalibrationPage() {
   const [countdown, setCountdown] = useState<number | null>(null);
   const countdownDeadline = useRef<number | null>(null);
   const after = useRef(0);
+  const heatmap = status?.heatmaps?.cameras.find((camera) => camera.serial === expandedHeatmap);
+  useEffect(() => {
+    if (!expandedHeatmap) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setExpandedHeatmap(null); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [expandedHeatmap]);
   const applyStatus = (value: CalibrationStatus) => {
     setStatus(value);
     const remaining = value.running && value.captureStartsAt != null
@@ -163,7 +171,25 @@ export default function CalibrationPage() {
         </div>
       </section>
     </div>
+    {Boolean(status?.heatmaps?.cameras.length) && <section className="surface calibration-heatmaps" aria-label="Corner coverage heatmaps">
+      <div className="section-title"><div className="title-icon"><Image size={19} /></div><div>
+        <h2>Corner coverage</h2><p>Brighter cells contain corners in more recorded frames. Move the board toward the image borders to fill dark areas.</p>
+      </div></div>
+      <p className="recorder-note">Recorded session: {status?.heatmaps?.session} · Inner: central image area. Outer: the 10% border band. Click a heatmap to enlarge.</p>
+      <div className="calibration-heatmap-grid">{status?.heatmaps?.cameras.map((camera) => <button key={camera.serial}
+        className="calibration-heatmap expandable" aria-label={`Enlarge corner coverage for camera ${camera.serial}`}
+        onClick={() => setExpandedHeatmap(camera.serial)}>
+        <img src={assetUrl(camera.url)} alt={`Corner coverage heatmap for camera ${camera.serial}`} />
+        <strong>Camera {camera.serial}</strong>
+        <span>{camera.detectedFrames}/{camera.totalFrames} frames with corners</span>
+        <span>{camera.coveragePercent.toFixed(1)}% grid · {camera.borderCoveragePercent.toFixed(1)}% border</span>
+      </button>)}</div>
+    </section>}
     <LogPanel title="Calibration output" logs={logs} onClear={() => setLogs([])} />
+    {heatmap && <button className="validation-preview expandable fullscreen heatmap-expanded"
+      aria-label={`Close corner coverage for camera ${heatmap.serial}`} onClick={() => setExpandedHeatmap(null)}>
+      <img className="calibration-result" src={assetUrl(heatmap.url)} alt={`Enlarged corner coverage heatmap for camera ${heatmap.serial}`} />
+    </button>}
     {show3D && <Calibration3DDialog onClose={() => setShow3D(false)} />}
   </div>;
 }

@@ -5,6 +5,7 @@
   "fps": 30,
   "calibration": "data/example_calibration.json",
   "boardImage": "data/back_projected.jpg",
+  "heatmaps": "data/heatmaps/summary.json",
   "cameras": [
     { "serial": "19037266", "video": "data/1.mp4" },
     { "serial": "19246521", "video": "data/2.mp4" },

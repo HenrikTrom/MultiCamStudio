@@ -65,9 +65,29 @@ function resumeAfterGesture() {
 export function attachVideo(video: HTMLVideoElement, source: string,
   status: (message: string, error?: boolean) => void) {
   const preview: Preview = { status, failed: false, pending: false };
-  const failed = () => {
+  const controller = new AbortController();
+  const failed = async () => {
     preview.failed = true;
-    status(`Demo video unavailable: ${source.split("/").pop()}. Add the MP4 to demo/data.`, true);
+    const name = source.split("/").pop();
+    const code = video.error?.code;
+    status(`Could not play demo video: ${name}. Checking the file…`, true);
+    try {
+      // A video error also covers unsupported codecs. Check the HTTP result
+      // before telling the user that an existing file is missing.
+      const response = await fetch(source, { method: "HEAD", cache: "no-store", signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (response.status === 404) {
+        status(`Demo video unavailable: ${name}. Add the MP4 to demo/data.`, true);
+      } else if (!response.ok) {
+        status(`Could not load demo video: ${name} (HTTP ${response.status}).`, true);
+      } else if (code === MediaError.MEDIA_ERR_NETWORK) {
+        status(`Demo video download failed: ${name}. Check the connection and reload.`, true);
+      } else {
+        status(`Cannot decode demo video: ${name}. Use an H.264 MP4 with yuv420p (4:2:0) color.`, true);
+      }
+    } catch {
+      if (!controller.signal.aborted) status(`Could not load demo video: ${name}. Check the connection and reload.`, true);
+    }
   };
   video.autoplay = false;
   video.muted = true;
@@ -83,6 +103,7 @@ export function attachVideo(video: HTMLVideoElement, source: string,
     window.addEventListener("keydown", resumeAfterGesture);
   }
   return () => {
+    controller.abort();
     previews.delete(video);
     video.removeEventListener("error", failed);
     video.pause();

@@ -229,6 +229,9 @@ export type CalibrationStatus = {
   stages: Record<CalibrationStage, CalibrationStageState>;
   sessionDirectory: string | null;
   captureProgress?: { frames: number; target_frames: number };
+  heatmaps?: { session: string; cameras: Array<{ serial: string; url: string;
+    totalFrames: number; detectedFrames: number; corners: number;
+    coveragePercent: number; borderCoveragePercent: number }> } | null;
   result: { success: boolean; error: string; resultAvailable: boolean; finishedAt?: number;
     report?: { mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number } } | null;
   logs: ProcessLogLine[];

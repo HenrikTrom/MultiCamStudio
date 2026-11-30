@@ -53,6 +53,8 @@ camera; offline actions are greyed out with an explanatory message.
   the unchanged `multi-camera-calib`
   solver, and validation against new ROS images. Existing calibration versions are
   preserved before publishing a validated replacement.
+  Each recording also produces per-camera corner coverage heatmaps, with clickable
+  thumbnails above the calibration terminal to inspect coverage near image borders.
 
 CPU encoding is the default. To use NVIDIA NVENC for previews
 (with the NVIDIA driver and NVIDIA Container Toolkit configured on the host):

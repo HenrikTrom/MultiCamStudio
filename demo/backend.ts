@@ -14,6 +14,23 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 });
 const topic = (serial: string) => `/camera_${serial}/image_raw`;
 let savedCalibration: Promise<unknown> | undefined;
+let savedHeatmaps: Promise<unknown> | undefined;
+
+function heatmaps() {
+  return savedHeatmaps ??= fetch(asset(config.heatmaps)).then(async (response) => {
+    if (!response.ok) return null;
+    const summary = await response.json();
+    if (!Array.isArray(summary.cameras) || !summary.cameras.length) return null;
+    const directory = config.heatmaps.slice(0, config.heatmaps.lastIndexOf("/") + 1);
+    return { session: summary.session, cameras: summary.cameras.map((camera: {
+      serial: string; file: string; total_frames: number; detected_frames: number;
+      corner_observations: number; grid_coverage_pct: number; border_coverage_pct: number;
+    }) => ({ serial: camera.serial, url: asset(directory + camera.file),
+      totalFrames: camera.total_frames, detectedFrames: camera.detected_frames,
+      corners: camera.corner_observations, coveragePercent: camera.grid_coverage_pct,
+      borderCoveragePercent: camera.border_coverage_pct })) };
+  }).catch(() => null);
+}
 
 function calibration() {
   return savedCalibration ??= fetch(asset(config.calibration)).then(async (response) => {
@@ -73,6 +90,7 @@ export const demoFetch: typeof fetch = async (input, init) => {
     });
     case "/local-api/calibration/status": return json({
       running: false, captureStartsAt: null, serverTime: Date.now(),
+      heatmaps: await heatmaps(),
       stages: { capture: "pending", calibrate: "pending", validate: "pending" }, sessionDirectory: null,
       result: { success: true, error: "", resultAvailable: true, finishedAt: 0 }, logs,
     });

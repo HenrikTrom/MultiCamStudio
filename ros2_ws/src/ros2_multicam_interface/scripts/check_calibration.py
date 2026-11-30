@@ -15,6 +15,7 @@ import sys
 import cv2
 import numpy as np
 from ros_images import capture_synchronized
+from charuco_detector import create_detector
 
 
 def load_calibration(path, serials):
@@ -41,14 +42,7 @@ def load_calibration(path, serials):
 
 
 def detect_patterns(images, settings, output):
-    dictionary = cv2.aruco.getPredefinedDictionary(settings["charuco_params_dict"])
-    square = settings["charuco_params_square_size"]
-    board = cv2.aruco.CharucoBoard((settings["pattern_size_first"], settings["pattern_size_second"]),
-        square, square * settings["charuco_params_marker_to_square_ratio"], dictionary)
-    board.setLegacyPattern(True)  # Match the unchanged native calibrator.
-    parameters = cv2.aruco.DetectorParameters()
-    parameters.markerBorderBits = settings["charuco_params_marker_border_pixel"]
-    detector = cv2.aruco.CharucoDetector(board, detectorParams=parameters)
+    detector = create_detector(settings)
     detected = {}
     for sn, image in images.items():
         corners, ids, markers, marker_ids = detector.detectBoard(image)
@@ -151,7 +145,17 @@ def main():
     settings = json.loads(Path(args.calib_settings_file).read_text())
     images, stamps = capture_synchronized(settings, args.timeout, args.sync_tolerance_ms)
     height, width = next(iter(images.values())).shape[:2]
-    calibration = args.calibration_file or str(Path(settings["savedir"]) / f"Calibration{width}x{height}.json")
+    calibration = args.calibration_file
+    if not calibration:
+        directory = Path(settings["savedir"])
+        direct = directory / f"Calibration{width}x{height}.json"
+        if direct.is_file():
+            calibration = str(direct)
+        else:
+            index = json.loads((directory / "latest.json").read_text())
+            calibration = index.get("calibration")
+            if not calibration or not Path(calibration).is_file():
+                raise ValueError("No published calibration is available; run calibration or pass --calibration-file")
     report = validate(images, settings, calibration, args.data_dir, args.max_error_px)
     report["source_timestamps_ns"] = stamps
     (Path(args.data_dir) / "validation.json").write_text(json.dumps(report, indent=2) + "\n")

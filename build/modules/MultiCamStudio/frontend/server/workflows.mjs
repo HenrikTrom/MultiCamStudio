@@ -2,7 +2,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { timestampName } from './timestamps.mjs';
 import { createReadStream } from 'node:fs';
-import { access, copyFile, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve, sep, join, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -87,6 +87,7 @@ export function createWorkflows(options) {
   const calibratorExecutable = options.calibratorExecutable ?? '/opt/mccs/calibration/bin/Multi_Camera_Calibration';
   const python = options.python ?? process.env.MCCS_PYTHON_EXECUTABLE ?? '/opt/mccs/python/bin/python3';
   const validator = options.validator ?? process.env.ROS_CALIBRATION_CHECK_SCRIPT ?? `${binaryRoot}/check_calibration.py`;
+  const heatmapScript = options.heatmapScript ?? process.env.CALIBRATION_HEATMAP_SCRIPT ?? `${binaryRoot}/calibration_heatmaps.py`;
   let active = null;
   let closing = false;
   let recorder = null;
@@ -114,6 +115,8 @@ export function createWorkflows(options) {
   let cancelled = false;
   let latestCalibration = null;
   let previewPath = null;
+  let heatmapsDirectory = null;
+  let heatmaps = null;
   let calibration = { running: false, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
     captureStartsAt: null, sessionDirectory: null, result: null, logs: [] };
   const append = (target, stream, message) => {
@@ -147,22 +150,70 @@ export function createWorkflows(options) {
     return target;
   };
   const pointer = join(dataRoot, 'calibration', 'latest.json');
+  async function loadHeatmaps(directory) {
+    directory = within(directory);
+    const summary = JSON.parse(await readFile(join(directory, 'summary.json'), 'utf8'));
+    if (!Array.isArray(summary.cameras) || !summary.cameras.length) throw new Error('Heatmap summary has no cameras');
+    const session = basename(dirname(directory));
+    const version = (await stat(join(directory, 'summary.json'))).mtimeMs;
+    const cameras = [];
+    for (const camera of summary.cameras) {
+      if (typeof camera.serial !== 'string' || !/^[A-Za-z0-9_]+$/.test(camera.serial) ||
+          cameras.some((entry) => entry.serial === camera.serial) ||
+          !Number.isInteger(camera.total_frames) || camera.total_frames < 1 ||
+          !Number.isInteger(camera.detected_frames) || camera.detected_frames < 0 || camera.detected_frames > camera.total_frames ||
+          !Number.isInteger(camera.corner_observations) || camera.corner_observations < 0 ||
+          [camera.grid_coverage_pct, camera.border_coverage_pct].some((value) => !Number.isFinite(value) || value < 0 || value > 100) ||
+          !await exists(join(directory, `cam${camera.serial}.png`)))
+        throw new Error('Invalid heatmap camera or missing image');
+      cameras.push({ serial: camera.serial, totalFrames: camera.total_frames,
+        detectedFrames: camera.detected_frames, corners: camera.corner_observations,
+        coveragePercent: camera.grid_coverage_pct, borderCoveragePercent: camera.border_coverage_pct,
+        url: `/local-api/calibration/heatmaps/${camera.serial}?session=${encodeURIComponent(session)}&v=${version}` });
+    }
+    heatmapsDirectory = directory;
+    heatmaps = { session, cameras };
+  }
   const initialized = (async () => {
     try {
       const saved = JSON.parse(await readFile(pointer, 'utf8'));
       if (saved.calibration && within(saved.calibration) && await exists(saved.calibration)) latestCalibration = saved.calibration;
       if (saved.preview && within(saved.preview) && await exists(saved.preview)) previewPath = saved.preview;
       calibration.result = saved.result ?? null;
+      if (saved.heatmaps) await loadHeatmaps(saved.heatmaps);
     } catch { /* A new workspace has no published calibration yet. */ }
+    // Also discover heatmaps generated offline for an existing recording.
+    if (!heatmaps) {
+      const root = join(dataRoot, 'calibration');
+      const sessions = (await readdir(root, { withFileTypes: true }).catch(() => []))
+        .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}/.test(entry.name))
+        .map((entry) => entry.name).sort().reverse();
+      for (const session of sessions) {
+        try { await loadHeatmaps(join(root, session, 'heatmaps')); break; }
+        catch { /* Skip attempts without completed heatmaps. */ }
+      }
+    }
   })();
   async function latest() {
     await initialized;
     if (latestCalibration && await exists(latestCalibration)) return latestCalibration;
-    const config = await readConfig();
-    const directory = within(config.savedir || join(dataRoot, 'logs'));
-    const candidates = (await readdir(directory).catch(() => [])).filter((name) => /^Calibration\d+x\d+\.json$/.test(name));
-    const files = await Promise.all(candidates.map(async (name) => ({ path: join(directory, name), time: (await stat(join(directory, name))).mtimeMs })));
-    return files.sort((a, b) => b.time - a.time)[0]?.path ?? null;
+    const root = join(dataRoot, 'calibration');
+    const sessions = (await readdir(root, { withFileTypes: true }).catch(() => []))
+      .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}/.test(entry.name))
+      .map((entry) => entry.name).sort().reverse();
+    for (const name of sessions) {
+      const directory = join(root, name);
+      try {
+        const result = JSON.parse(await readFile(join(directory, 'result.json'), 'utf8'));
+        if (!result.success) continue;
+      } catch {
+        const report = await readFile(join(directory, 'validation', 'validation.json'), 'utf8').catch(() => 'null');
+        try { if (!JSON.parse(report)?.passed) continue; } catch { continue; }
+      }
+      const files = (await readdir(directory)).filter((file) => /^Calibration\d+x\d+\.json$/.test(file));
+      if (files.length) { latestCalibration = join(directory, files.sort()[0]); return latestCalibration; }
+    }
+    return null;
   }
   function launch(executable, args, environment, logs, onEvent = () => {}) {
     const child = spawn(executable, args, { env: { ...process.env, ...environment },
@@ -303,7 +354,7 @@ export function createWorkflows(options) {
     finally { frameProcess = null; frameStarting = false; if (snapshot) await unlink(snapshot).catch(() => {}); }
   }
   async function persistLatest(result) {
-    await atomicJson(pointer, { calibration: latestCalibration, preview: previewPath, result });
+    await atomicJson(pointer, { calibration: latestCalibration, preview: previewPath, heatmaps: heatmapsDirectory, result });
   }
   async function stage(id, executable, args, environment = {}) {
     if (cancelled) throw new Error('Calibration cancelled');
@@ -363,15 +414,13 @@ export function createWorkflows(options) {
       let candidate = null;
       let validationDirectory = null;
       try {
-        const publishDirectory = await writableDirectory(config.savedir || join(dataRoot, 'logs'));
         const root = await writableDirectory(join(dataRoot, 'calibration'));
         const session = join(root, timestampName(now()));
         if (await exists(session)) throw new Error('A calibration attempt for this second already exists; wait for the next second');
         await mkdir(session);
         calibration.sessionDirectory = session;
-        const logDirectory = join(session, 'logs'); await mkdir(logDirectory);
         const snapshot = join(session, 'settings.json');
-        await atomicJson(snapshot, { ...config, savedir: logDirectory });
+        await atomicJson(snapshot, { ...config, savedir: session });
         validationDirectory = join(session, 'validation');
         previewPath = null;
         if (quick) {
@@ -387,8 +436,12 @@ export function createWorkflows(options) {
           catch (error) { calibration.stages.capture = 'error'; throw error; }
           const { manifest, images } = captured;
           append(calibration.logs, 'stdout', `Captured ${manifest.frames} synchronized PNG sets in ${images}`);
+          append(calibration.logs, 'stdout', 'Computing recorded corner coverage heatmaps…');
+          await stage('calibrate', python, [heatmapScript, session]);
+          calibration.stages.calibrate = 'running';
+          await loadHeatmaps(join(session, 'heatmaps'));
           await stage('calibrate', calibratorExecutable, [images, snapshot]);
-          candidate = join(logDirectory, `Calibration${manifest.width}x${manifest.height}.json`);
+          candidate = join(session, `Calibration${manifest.width}x${manifest.height}.json`);
           // The unmodified native tool can return zero after a solver failure.
           try {
             const result = JSON.parse(await readFile(candidate, 'utf8').catch(() => { throw new Error('The calibration solver did not produce a result'); }));
@@ -401,15 +454,6 @@ export function createWorkflows(options) {
         }
         await stage('validate', python, [validator, snapshot, validationDirectory, '--calibration-file', candidate]);
         if (cancelled) throw new Error('Calibration cancelled');
-        if (!quick) {
-          const destination = join(publishDirectory, basename(candidate));
-          if (await exists(destination)) {
-            const archive = join(publishDirectory, 'archive'); await mkdir(archive, { recursive: true });
-            await copyFile(destination, join(archive, randomUUID() + '-' + basename(candidate)));
-          }
-          const temporary = destination + '.' + randomUUID() + '.tmp';
-          await copyFile(candidate, temporary); await rename(temporary, destination);
-        }
         latestCalibration = candidate;
         calibration.result = { success: true, error: '', resultAvailable: true };
       } catch (error) {
@@ -425,6 +469,10 @@ export function createWorkflows(options) {
           try { calibration.result.report = JSON.parse(await readFile(join(validationDirectory, 'validation.json'), 'utf8')); } catch {}
         }
         calibration.result.finishedAt = Date.now();
+        if (calibration.sessionDirectory) {
+          try { await atomicJson(join(calibration.sessionDirectory, 'result.json'), { ...calibration.result, calibration: candidate }); }
+          catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration outcome: ' + error.message); }
+        }
         try { await persistLatest(calibration.result); } catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration index: ' + error.message); }
         calibration.captureStartsAt = null;
         calibration.running = false; active = null; pipeline = null;
@@ -479,7 +527,7 @@ export function createWorkflows(options) {
         } else if (path === '/local-api/recorder/frame' && request.method === 'POST') {
           json(response, 200, await recordFrame(request));
         } else if (path === '/local-api/calibration/status' && request.method === 'GET') {
-          json(response, 200, { ...calibration, serverTime: Date.now(),
+          json(response, 200, { ...calibration, heatmaps, serverTime: Date.now(),
             logs: calibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
         } else if ((path === '/local-api/calibration/run' || path === '/local-api/calibration/validate') && request.method === 'POST') {
           const values = await body(request);
@@ -490,6 +538,12 @@ export function createWorkflows(options) {
           await serveFile(request, response, await latest(), 'application/json');
         } else if (path === '/local-api/calibration/result' && ['GET', 'HEAD'].includes(request.method)) {
           await serveFile(request, response, previewPath, 'image/jpeg');
+        } else if (path.startsWith('/local-api/calibration/heatmaps/') && ['GET', 'HEAD'].includes(request.method)) {
+          const serial = path.slice('/local-api/calibration/heatmaps/'.length);
+          const camera = heatmaps?.cameras.find((camera) => camera.serial === serial);
+          if (!camera || (url.searchParams.has('session') && url.searchParams.get('session') !== heatmaps.session))
+            json(response, 404, { error: 'No heatmap is available for this camera/session' });
+          else await serveFile(request, response, join(heatmapsDirectory, `cam${camera.serial}.png`), 'image/png');
         } else if (path === '/local-api/calibration/guide' && request.method === 'GET') {
           await serveFile(request, response, options.guide ?? '/opt/mccs/web/calibration-guide.gif', 'image/gif');
         } else json(response, 404, { error: 'Unknown recording/calibration endpoint' });

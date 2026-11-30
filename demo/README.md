@@ -16,23 +16,38 @@ Add these files (or change their paths in `config.json`):
 
 ```
 demo/data/
-  camera-1.mp4
-  camera-2.mp4
-  camera-3.mp4
-  camera-4.mp4
-  camera-5.mp4
-  calibration-board.png
+  1.mp4
+  2.mp4
+  3.mp4
+  4.mp4
+  5.mp4
+  back_projected.jpg
   example_calibration.json
+  heatmaps/
+    cam<SERIAL>.png
+    summary.json
 ```
 
-Use synchronized H.264 MP4s, preferably with identical duration, frame rate,
-and resolution, starting at the same instant. Playback is muted and loops at
+Use synchronized H.264 MP4s with 8-bit `yuv420p` (4:2:0) color, preferably with
+identical duration, frame rate, and resolution, starting at the same instant.
+Playback is muted and loops at
 the shortest clip's duration. The player waits for buffering and corrects drift;
 browser playback is best-effort synchronization, not hardware frame locking.
 Keep the videos short and web-sized. The build copies everything in `demo/data`
 into the published site, so only put public demo assets there.
 
-`calibration-board.png` is an existing validation/reprojection image. Click it
+An `.mp4` extension alone does not guarantee browser playback. Encode new clips
+with FFmpeg before adding them (keep input and output paths different):
+
+```sh
+ffmpeg -i input.mp4 -map 0:v:0 -an -c:v libx264 -profile:v main \
+  -pix_fmt yuv420p -crf 18 -movflags +faststart demo/data/2.mp4
+```
+
+This preserves the input frame rate and duration. The bundled five clips use
+H.264 Main profile, 4:2:0 color, and an MP4 index at the start for HTTP playback.
+
+`back_projected.jpg` is an existing validation/reprojection image. Click it
 to enlarge it. The calibration guide animation is reused from the application.
 
 `example_calibration.json` is a calibration export:
@@ -40,6 +55,13 @@ to enlarge it. The calibration guide animation is reused from the application.
 `Intrinsic` matrix, and a flat 16-number `Extrinsic` matrix. The existing viewer
 also reads `main_cam_serial`, `image_width`, and `image_height`. Match the camera
 serial numbers and video metadata in `config.json` to your assets.
+The demo includes the five corner coverage heatmaps from recording
+`2026-11-30-09-49-57`. `config.json` points to their `summary.json`, which supplies
+the recorded session, camera filenames, frame counts, and coverage statistics.
+The images label Inner and Outer areas and open at full size when clicked.
+To update the showcase, copy a recording's complete `heatmaps/` folder to
+`demo/data/heatmaps/` and rebuild.
+
 Missing media displays a helpful message; the 3D view is enabled once a valid
 calibration file is available. Rebuild/reload after changing assets or configuration.
 
@@ -63,6 +85,17 @@ npm run preview:demo
 The output is `demo/dist/`. URLs are relative so the same output works at
 `https://<owner>.github.io/<repository>/` or at a domain root. Ordinary
 `npm run build`, `npm run dev`, and Docker builds keep using the real backend.
+
+In a Playwright/Chrome test environment, run the actual bundled media check from
+the repository root after building:
+
+```sh
+MCCS_TEST_DIST="$PWD/demo/dist" node demo/browser-assets.test.mjs
+```
+
+It checks that every configured clip decodes, fills its histogram, and loops in
+sync. It also distinguishes missing files, unsupported video, and HTTP errors.
+`demo/browser.test.mjs` separately checks the full UI with generated media.
 
 ## Publish to GitHub Pages
 

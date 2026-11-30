@@ -61,6 +61,10 @@ try {
   const calls = [];
   const calibrationCalls = [];
   const idleCalibration = () => ({ running: false, captureStartsAt: null,
+    heatmaps: { session: '2026-11-30-09-49-57', cameras: ['101', '202'].map((serial) => ({
+      serial, url: `/local-api/calibration/heatmaps/${serial}`, totalFrames: 30,
+      detectedFrames: 28, corners: 1000, coveragePercent: 35, borderCoveragePercent: 4,
+    })) },
     stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' }, result: null, logs: [] });
   let calibration = idleCalibration();
   let calibrationStatusReads = 0;
@@ -118,6 +122,9 @@ try {
       return route.fulfill({ json: { ...calibration, serverTime: serverTime() } });
     }
     if (path === '/local-api/calibration/latest-json') return route.fulfill({ json: calibrationData });
+    if (path.startsWith('/local-api/calibration/heatmaps/')) return route.fulfill({
+      contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="928"><rect width="1024" height="928" fill="#171e1a"/><rect x="100" y="100" width="500" height="600" fill="#bb4477"/><text x="100" y="60" fill="white">Recorded corner coverage</text></svg>',
+    });
     if (/\/calibration\/(run|validate|cancel)$/.test(path)) {
       const action = path.split('/').at(-1);
       const values = route.request().postDataJSON() || {};
@@ -318,6 +325,31 @@ try {
     assert.ok(await run.isDisabled());
   }
 
+  await page.setViewportSize({ width: 1536, height: 1100 });
+  const heatmaps = page.getByRole('region', { name: 'Corner coverage heatmaps' });
+  await heatmaps.waitFor();
+  assert.equal(await heatmaps.locator('img').count(), 2);
+  await page.waitForFunction(() => [...document.querySelectorAll('.calibration-heatmap img')].every((image) => image.naturalWidth > 0));
+  assert.ok((await heatmaps.locator('img').first().boundingBox()).width < 300, 'Heatmaps remain miniature previews');
+  const position = await page.evaluate(() => ({
+    panels: document.querySelector('.two-column-layout').getBoundingClientRect().bottom,
+    heatmapTop: document.querySelector('.calibration-heatmaps').getBoundingClientRect().top,
+    heatmapBottom: document.querySelector('.calibration-heatmaps').getBoundingClientRect().bottom,
+    terminal: document.querySelector('.log-panel').getBoundingClientRect().top,
+  }));
+  assert.ok(position.heatmapTop >= position.panels && position.heatmapBottom <= position.terminal);
+  await page.getByRole('button', { name: 'Enlarge corner coverage for camera 101' }).click();
+  const enlarged = page.getByRole('button', { name: 'Close corner coverage for camera 101' });
+  await enlarged.waitFor();
+  assert.ok((await enlarged.boundingBox()).width > 1000);
+  await page.keyboard.press('Escape');
+  await enlarged.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Enlarge corner coverage for camera 202' }).click();
+  await page.getByRole('button', { name: 'Close corner coverage for camera 202' }).click();
+  await page.screenshot({ path: '/artifacts/mccs-calibration-heatmaps-desktop.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await heatmaps.evaluate((element) => element.scrollWidth <= element.clientWidth), 'Heatmaps fit on mobile');
+  await page.screenshot({ path: '/artifacts/mccs-calibration-heatmaps-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1536, height: 1100 });
   await page.getByRole('button', { name: '3D view', exact: true }).click();
   const scene = page.getByLabel('3D camera scene', { exact: true });

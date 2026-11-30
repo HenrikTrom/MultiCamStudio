@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startMccs } from '../server/server.mjs';
+import { createWorkflows } from '../server/workflows.mjs';
+import { createServer as createHttpServer } from 'node:http';
 import { timestampName } from '../server/timestamps.mjs';
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -15,7 +17,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   context.after(() => rm(root, { recursive: true, force: true }));
   const data = join(root, 'data'); await mkdir(data);
   const configPath = join(root, 'settings.json');
-  const config = { serial_numbers: ['101', '202'], main_cam_serial: '101', savedir: join(data, 'logs'),
+  const config = { serial_numbers: ['101', '202'], main_cam_serial: '101', savedir: join(data, 'calibration'),
     pattern_size_first: 11, pattern_size_second: 7, charuco_params_dict: 0,
     charuco_params_marker_border_pixel: 1, charuco_params_border_size: 1,
     charuco_params_square_size: 80, charuco_params_marker_to_square_ratio: 0.75 };
@@ -58,8 +60,9 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
       writeFileSync(directory+file,config.__invalidPng?'not a PNG':png);
     }
     writeFileSync(directory+'/session.json',JSON.stringify({status:'complete',capture_format:'png',calibration_capture:!frame,frames:frame?1:3,width:160,height:120}));}`);
-  const calibrator = await mock('calibrator', `import {writeFileSync,readFileSync,readdirSync} from 'node:fs';
+  const calibrator = await mock('calibrator', `import {writeFileSync,readFileSync,readdirSync,existsSync} from 'node:fs';
     if(!process.argv[2].endsWith('/images')||readdirSync(process.argv[2]).filter(name=>name.endsWith('.png')).length!==6)process.exit(2);
+    if(!existsSync(process.argv[2]+'/../../heatmaps/summary.json'))process.exit(3);
     const config=JSON.parse(readFileSync(process.argv[3]));
     writeFileSync(config.savedir+'/Calibration160x120.json',JSON.stringify({main_cam_serial:config.main_cam_serial,CAMERAS:config.serial_numbers.map(sn=>({SerialNumber:sn,Intrinsic:[100,0,80,0,100,60,0,0,1],Distortion:[0,0,0,0,0],Extrinsic:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}))}));`);
   const validator = await mock('validator', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
@@ -67,6 +70,14 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     writeFileSync(process.argv[3]+'/back_projeced3d.jpg','preview');
     writeFileSync(process.argv[3]+'/validation.json',JSON.stringify({passed:!config.__reject,points:10,mean_reprojection_error_px:config.__reject?20:0.2}));
     process.exit(config.__reject?1:0);`);
+  const heatmapScript = await mock('heatmaps', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+    const session=process.argv[2],config=JSON.parse(readFileSync(session+'/settings.json'));
+    mkdirSync(session+'/heatmaps');
+    const cameras=config.serial_numbers.map(serial=>({serial,total_frames:3,detected_frames:2,
+      corner_observations:20,grid_coverage_pct:40,border_coverage_pct:10}));
+    for(const camera of cameras)writeFileSync(session+'/heatmaps/cam'+camera.serial+'.png',
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/wAAAABJRU5ErkJggg==','base64'));
+    writeFileSync(session+'/heatmaps/summary.json',JSON.stringify({cameras}));`);
   const socket = createServer(); await new Promise((done) => socket.listen(0, done));
   const streamerPort = socket.address().port; await new Promise((done) => socket.close(done));
   let clock = 0;
@@ -75,7 +86,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     dataRoot: data, bagRecorder: recorder, captureExecutable: capture, calibratorExecutable: calibrator,
     now: () => frozenClock ?? new Date(1795794000000 + clock++ * 1000),
     topicDiscovery: async () => [{ name: '/imu', types: ['sensor_msgs/msg/Imu'] }],
-    python: process.execPath, validator });
+    python: process.execPath, validator, heatmapScript });
   context.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const get = async (path) => (await fetch(base + path)).json();
@@ -174,9 +185,24 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal(state.result.success, true, JSON.stringify(state));
     assert.equal(state.result.resultAvailable, true);
     assert.deepEqual(Object.values(state.stages), ['success', 'success', 'success']);
+    assert.deepEqual(state.heatmaps.cameras.map((camera) => camera.serial), config.serial_numbers);
+    assert.equal(state.heatmaps.session, state.sessionDirectory.split('/').at(-1));
+    assert.ok(!(await readdir(state.sessionDirectory)).includes('logs'));
+    assert.equal(JSON.parse(await readFile(join(state.sessionDirectory, 'settings.json'))).savedir, state.sessionDirectory);
+    const image = await fetch(base + state.heatmaps.cameras[0].url);
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal((await image.arrayBuffer()).byteLength > 8, true);
+    assert.equal((await fetch(base + '/local-api/calibration/heatmaps/unknown')).status, 404);
+    assert.equal((await fetch(base + '/local-api/calibration/heatmaps/101?session=old')).status, 404);
   }
-  const published = await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8');
-  assert.equal((await readdir(join(data, 'logs/archive'))).length, 1);
+  const fullHeatmaps = (await get('/local-api/calibration/status')).heatmaps;
+  const publishedIndex = JSON.parse(await readFile(join(data, 'calibration/latest.json')));
+  const publishedPath = publishedIndex.calibration;
+  const published = await readFile(publishedPath, 'utf8');
+  assert.equal(publishedPath, join((await get('/local-api/calibration/status')).sessionDirectory, 'Calibration160x120.json'));
+  assert.ok(!(await readdir(data)).includes('logs'));
+  assert.equal((await readdir(join(data, 'calibration'))).filter((name) => /^2026/.test(name)).length, 2);
   assert.equal((await fetch(base + '/local-api/calibration/result')).status, 200);
   assert.equal((await fetch(base + '/local-api/calibration/latest-json', { method: 'HEAD' })).status, 200);
   // Quick validation ignores the capture delay, even if a client supplies one.
@@ -187,6 +213,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal(quick.stages.capture, 'pending');
   assert.equal(quick.stages.calibrate, 'pending');
   assert.equal(quick.stages.validate, 'success');
+  assert.deepEqual(quick.heatmaps, fullHeatmaps, 'Quick validation retains coverage of the recorded calibration');
   // The default countdown reserves calibration and can be cancelled without capture.
   assert.equal((await post('/local-api/calibration/run')).status, 202);
   let waiting = await get('/local-api/calibration/status');
@@ -203,7 +230,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.match(waiting.result.error, /cancelled/);
   assert.equal(waiting.stages.capture, 'pending');
   assert.ok(!(await readdir(waiting.sessionDirectory)).includes('capture.started-at'));
-  assert.equal(await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8'), published);
+  assert.equal(await readFile(publishedPath, 'utf8'), published);
   // Topics disappearing during the countdown must prevent the capture process.
   assert.equal((await post('/local-api/calibration/run', { delaySeconds: 1 })).status, 202);
   await get('/api/fixture/offline');
@@ -220,7 +247,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal(incomplete.stages.capture, 'error');
     assert.equal(incomplete.stages.calibrate, 'pending');
     assert.match(incomplete.result.error, /calibration PNG/);
-    assert.equal(await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8'), published);
+    assert.equal(await readFile(publishedPath, 'utf8'), published);
   }
   await writeFile(configPath, JSON.stringify({ ...config, __reject: true }));
   await post('/local-api/calibration/run', { delaySeconds: 0 });
@@ -228,8 +255,12 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal(failed.result.success, false);
   assert.equal(failed.result.resultAvailable, true);
   assert.equal(failed.stages.validate, 'error');
-  assert.equal(await readFile(join(data, 'logs/Calibration160x120.json'), 'utf8'), published);
-  assert.equal((await readdir(join(data, 'logs/archive'))).length, 1);
+  assert.ok(failed.heatmaps.cameras.length === 2, 'Failed validation retains heatmaps for diagnosing the recording');
+  const savedIndex = JSON.parse(await readFile(join(data, 'calibration/latest.json')));
+  assert.equal(savedIndex.heatmaps, join(failed.sessionDirectory, 'heatmaps'));
+  assert.equal(await readFile(publishedPath, 'utf8'), published);
+  assert.equal(savedIndex.calibration, publishedPath, 'Failed runs must not replace the published calibration');
+  assert.equal(JSON.parse(await readFile(join(failed.sessionDirectory, 'result.json'))).success, false);
   await writeFile(configPath, JSON.stringify({ ...config, __wait: true }));
   await post('/local-api/calibration/run', { delaySeconds: 0 });
   await pause(100);
@@ -238,4 +269,47 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal((await post('/local-api/calibration/cancel')).status, 200);
   assert.equal((await finished()).result.success, false);
   assert.equal(JSON.parse(await readFile(configPath)).__wait, true); // Mounted source is never rewritten.
+});
+
+test('offline heatmaps are discovered and restored after restarting the API', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'mccs-heatmap-index-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const session = '2026-11-30-09-49-57';
+  const directory = join(root, 'calibration', session, 'heatmaps');
+  await mkdir(directory, { recursive: true });
+  await mkdir(join(root, 'calibration', '2026-11-30-11-19-32')); // Quick validation has no recordings.
+  await writeFile(join(root, 'calibration', session, 'Calibration640x480.json'), '{"valid":true}');
+  await writeFile(join(root, 'calibration', session, 'result.json'), '{"success":true}');
+  await writeFile(join(root, 'calibration', '2026-11-30-11-19-32', 'Calibration640x480.json'), '{"valid":false}');
+  await writeFile(join(root, 'calibration', '2026-11-30-11-19-32', 'result.json'), '{"success":false}');
+  await writeFile(join(directory, 'cam101.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  await writeFile(join(directory, 'summary.json'), JSON.stringify({ cameras: [{ serial: '101',
+    total_frames: 30, detected_frames: 28, corner_observations: 1200,
+    grid_coverage_pct: 40, border_coverage_pct: 5 }] }));
+  const start = async () => {
+    const workflows = createWorkflows({ config: join(root, 'unused.json'), dataRoot: root });
+    const server = createHttpServer(async (request, response) => {
+      const url = new URL(request.url, 'http://localhost');
+      if (!await workflows.handle(request, response, url.pathname, url)) response.writeHead(404).end();
+    });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    return { base: `http://127.0.0.1:${server.address().port}`, close: async () => {
+      await workflows.close();
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    } };
+  };
+  for (const persisted of [false, true]) {
+    if (persisted) await writeFile(join(root, 'calibration/latest.json'), JSON.stringify({ heatmaps: directory }));
+    const api = await start();
+    try {
+      const state = await (await fetch(api.base + '/local-api/calibration/status')).json();
+      assert.equal(state.heatmaps.session, session);
+      assert.equal(state.heatmaps.cameras[0].borderCoveragePercent, 5);
+      assert.deepEqual(await (await fetch(api.base + '/local-api/calibration/latest-json')).json(), { valid: true },
+        'Recovery must skip newer failed calibration candidates');
+      assert.equal((await fetch(api.base + state.heatmaps.cameras[0].url, { method: 'HEAD' })).status, 200);
+      assert.equal((await fetch(api.base + '/local-api/calibration/heatmaps/101?session=unknown')).status, 404);
+    } finally { await api.close(); }
+  }
 });

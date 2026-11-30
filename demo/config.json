@@ -4,7 +4,7 @@
   "height": 768,
   "fps": 30,
   "calibration": "data/example_calibration.json",
-  "boardImage": "data/calibration-board.png",
+  "boardImage": "data/back_projected.jpg",
   "cameras": [
     { "serial": "19037266", "video": "data/camera-1.mp4" },
     { "serial": "19246521", "video": "data/camera-2.mp4" },

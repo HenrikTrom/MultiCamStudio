@@ -19,20 +19,35 @@ function pauseClock() {
 function tick() {
   const active = [...previews].filter(([, preview]) => !preview.failed);
   if (!running || !active.length) { pauseClock(); return; }
-  if (active.some(([video]) => video.readyState < 3)) {
+  const duration = Math.min(...active.map(([video]) => video.duration));
+  let target = time();
+  const ended = active.some(([video]) => video.ended);
+  // An ended video may have only HAVE_CURRENT_DATA. Rewind the whole group
+  // before checking buffering, otherwise it can wait forever at the last frame.
+  if (Number.isFinite(duration) && duration > 0 && (target >= duration || ended)) {
+    elapsed = ended ? 0 : target % duration;
+    startedAt = null;
+    target = elapsed;
+    active.forEach(([video]) => {
+      video.pause();
+      video.currentTime = target;
+    });
+  }
+  if (active.some(([video]) => {
+    if (video.readyState >= 3) return false;
+    // At the last frame, HAVE_CURRENT_DATA is enough if the remaining clip
+    // is buffered. Keep playing so the native loop can reach the beginning.
+    const last = video.buffered.length - 1;
+    const bufferedToEnd = video.readyState >= 2 && Number.isFinite(video.duration) && last >= 0 &&
+      video.buffered.start(last) <= video.currentTime && video.buffered.end(last) >= video.duration - 0.01;
+    return !bufferedToEnd;
+  })) {
     pauseClock();
     active.forEach(([, preview]) => preview.status("Loading synchronized demo videos…"));
     return;
   }
   if (autoplayBlocked) return;
   if (startedAt === null) startedAt = performance.now();
-  const duration = Math.min(...active.map(([video]) => video.duration));
-  let target = time();
-  if (Number.isFinite(duration) && duration > 0 && target >= duration) {
-    elapsed = target % duration;
-    startedAt = performance.now();
-    target = elapsed;
-  }
   active.forEach(([video, preview]) => {
     if (!video.seeking && Math.abs(video.currentTime - target) > 0.08) video.currentTime = target;
     if (!video.paused || preview.pending) return;
@@ -91,9 +106,11 @@ export function attachVideo(video: HTMLVideoElement, source: string,
   };
   video.autoplay = false;
   video.muted = true;
-  video.loop = false;
+  // Native looping also covers periods when the shared timer is throttled.
+  video.loop = true;
   video.preload = "auto";
   video.addEventListener("error", failed);
+  video.addEventListener("ended", tick);
   video.src = source;
   previews.set(video, preview);
   status("Loading synchronized demo videos…");
@@ -106,6 +123,7 @@ export function attachVideo(video: HTMLVideoElement, source: string,
     controller.abort();
     previews.delete(video);
     video.removeEventListener("error", failed);
+    video.removeEventListener("ended", tick);
     video.pause();
     video.removeAttribute("src");
     video.load();

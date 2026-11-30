@@ -30,8 +30,9 @@ demo/data/
 
 Use synchronized H.264 MP4s with 8-bit `yuv420p` (4:2:0) color, preferably with
 identical duration, frame rate, and resolution, starting at the same instant.
-Playback is muted and loops at
-the shortest clip's duration. The player waits for buffering and corrects drift;
+Playback is muted and loops continuously at the shortest clip's duration. The
+player restarts the group before waiting for end-of-clip buffering and keeps
+native video looping enabled when browser timers are throttled. It waits for buffering and corrects drift;
 browser playback is best-effort synchronization, not hardware frame locking.
 Keep the videos short and web-sized. The build copies everything in `demo/data`
 into the published site, so only put public demo assets there.

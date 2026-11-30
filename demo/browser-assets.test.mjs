@@ -53,27 +53,56 @@ try {
   // The headless software renderer need not run five full-resolution shaders.
   await page.locator('.focus-toggle input').uncheck();
   await playing(config.cameras.length);
+  assert.ok(await page.locator('video').evaluateAll((videos) => videos.every((video) => video.loop)),
+    'Native looping stays enabled if the shared timer is throttled');
+  // Reproduce an end-of-clip stall: the first camera has a final frame but no
+  // future data. Recovery must rewind before waiting for it to buffer again.
+  await page.evaluate(() => {
+    const video = document.querySelector('.camera-frame video');
+    const readiness = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState').get;
+    Object.defineProperty(video, 'readyState', { configurable: true,
+      get() { return this.currentTime >= this.duration - 0.01 ? 2 : readiness.call(this); } });
+    Object.defineProperty(video, 'ended', { configurable: true,
+      get() { return this.currentTime >= this.duration - 0.01; } });
+    video.loop = false;
+    video.currentTime = video.duration;
+    video.dispatchEvent(new Event('ended'));
+  });
+  await page.waitForFunction(() => [...document.querySelectorAll('.camera-frame video')].every((video) =>
+    !video.paused && !video.ended && video.currentTime < 1 && video.readyState >= 3));
+  await page.evaluate(() => {
+    const video = document.querySelector('.camera-frame video');
+    delete video.readyState;
+    delete video.ended;
+    video.loop = true;
+    // Some browsers report only the current frame throughout the last frame's
+    // display interval, even though all bytes through the end are buffered.
+    const readiness = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState').get;
+    Object.defineProperty(video, 'readyState', { configurable: true,
+      get() { return this.currentTime >= this.duration - 0.5 ? 2 : readiness.call(this); } });
+  });
   await page.waitForFunction(() => [...document.querySelectorAll('.camera-histogram canvas')].every((canvas) =>
     canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
       .some((value, index) => index % 4 !== 3 && value > 80)));
   const playback = await page.evaluate(async () => {
     const videos = [...document.querySelectorAll('.camera-frame video')];
     const duration = Math.min(...videos.map((video) => video.duration));
-    const deadline = performance.now() + (duration + 1) * 1000;
-    let last = videos[0].currentTime, looped = false, maxDrift = 0;
+    const deadline = performance.now() + (duration * 3 + 1) * 1000;
+    let last = videos[0].currentTime, loops = 0, maxDrift = 0;
     while (performance.now() < deadline) {
       const times = videos.map((video) => video.currentTime);
-      if (times[0] < last - 0.5) looped = true;
+      if (times[0] < last - 0.5) loops++;
       maxDrift = Math.max(maxDrift, Math.max(...times) - Math.min(...times));
       last = times[0];
       await new Promise((done) => setTimeout(done, 50));
     }
-    return { looped, maxDrift };
+    return { loops, maxDrift, playing: videos.every((video) => !video.paused && !video.ended) };
   });
-  assert.ok(playback.looped, 'The actual clips loop');
+  assert.ok(playback.loops >= 3, `The actual clips keep looping: ${playback.loops} loops`);
+  assert.ok(playback.playing, 'All videos keep playing after repeated loops');
   assert.ok(playback.maxDrift < 0.25, `Actual clip drift: ${playback.maxDrift}s`);
   assert.equal(await page.getByText(/Add the MP4|Cannot decode demo video/).count(), 0);
-  console.log(`PASS: all ${config.cameras.length} bundled MP4s decode, populate histograms, and loop (max drift ${playback.maxDrift.toFixed(3)}s)`);
+  console.log(`PASS: all ${config.cameras.length} bundled MP4s recover from an ended-frame stall, populate histograms, and loop ${playback.loops} times (max drift ${playback.maxDrift.toFixed(3)}s)`);
 
   for (const [index, status, message] of [[1, null, /Cannot decode demo video:/],
     [2, 404, /Add the MP4 to demo\/data/], [3, 503, /HTTP 503/]]) {

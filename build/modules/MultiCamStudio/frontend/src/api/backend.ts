@@ -17,6 +17,7 @@ export type Camera = {
   publisherCount: number;
   error: string;
   imageError: string;
+  inactivityTimeoutMs?: number;
 };
 
 export type LogEntry = {
@@ -28,6 +29,7 @@ export type LogEntry = {
 };
 
 type CameraResponse = {
+  offline_timeout_seconds?: number;
   cameras: Array<{
     id: string; name: string; stream: string; codec: string;
     width: number; height: number; fps: number; topic: string;
@@ -49,6 +51,7 @@ export async function loadCameras(): Promise<Camera[]> {
     previewActive: camera.preview_active, inputFps: camera.input_fps,
     streamFps: camera.stream_fps, publisherCount: camera.publisher_count,
     error: camera.error, imageError: camera.image_error,
+    inactivityTimeoutMs: (payload.offline_timeout_seconds ?? 3) * 1000,
   }));
 }
 

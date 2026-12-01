@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 
 const dist = resolve(process.env.MCCS_TEST_DIST || '/app-dist');
 let records = [], detailRecords = [];
+let histogramTimeoutSeconds = 3;
 const streamRequests = [], roiUpdates = [];
 const camera = { id: '1', name: 'Camera 1', stream: '/api/cameras/1/stream',
   codec: 'avc1.420028', width: 320, height: 240, fps: 15, topic: '/test/image_raw',
@@ -16,7 +17,7 @@ const camera = { id: '1', name: 'Camera 1', stream: '/api/cameras/1/stream',
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, 'http://localhost').pathname;
   const json = (value) => response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
-  if (path === '/api/cameras') return json({ cameras: [camera] });
+  if (path === '/api/cameras') return json({ cameras: [camera], offline_timeout_seconds: histogramTimeoutSeconds });
   if (path === '/local-api/camera-stream/status') return json({ streaming: true,
     busy: false, service: '/test/cameras', rosDomainId: '97', logs: [] });
   if (path === '/local-api/recorder/status') return json({ recording: false });
@@ -83,7 +84,7 @@ try {
     clearInterval(timer); stream.getTracks().forEach((track) => track.stop());
     return Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));
   }, { width, height }));
-  const [encoded, detailEncoded] = await Promise.all([encode(1920, 1080), encode(1080, 1080)]);
+  const [encoded, detailEncoded] = await Promise.all([encode(1920, 1080), encode(1920, 1080)]);
   await encoder.close();
   // Separate initialization and media fragments, then add the MCCS wire headers.
   const framed = (encoded) => {
@@ -111,12 +112,27 @@ try {
   const variants = ['standard', 'managed-only', 'managed-codec', 'no-frame-callback'];
   for (const standalone of process.env.MCCS_TEST_STREAMER ? [false, true] : [false]) {
     for (const variant of variants) {
+      histogramTimeoutSeconds = variant === 'standard' ? 4 : 3;
       const context = await browser.newContext({ viewport: { width: 1024, height: 1366 }, hasTouch: true });
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       await page.addInitScript(({ variant }) => {
         window.__focusUploads = [];
+        window.__histogramReads = [];
+        const read = CanvasRenderingContext2D.prototype.getImageData;
+        const draw = CanvasRenderingContext2D.prototype.drawImage;
+        CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+          if (source instanceof HTMLVideoElement) this.canvas.__videoSample = true;
+          return draw.call(this, source, ...args);
+        };
+        CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+          if (this.canvas.__videoSample) {
+            window.__histogramReads.push({ width: this.canvas.width, height: this.canvas.height });
+            if (window.__histogramReads.length > 100) window.__histogramReads.shift();
+          }
+          return read.apply(this, args);
+        };
         const upload = WebGL2RenderingContext.prototype.texImage2D;
         WebGL2RenderingContext.prototype.texImage2D = function (...args) {
           if (this.canvas.classList.contains('focus-canvas')) {
@@ -184,6 +200,10 @@ try {
       assert.equal(await page.locator('video').evaluate((video) => getComputedStyle(video).visibility), 'visible');
       assert.deepEqual(await page.evaluate(() => window.__sources), [variant === 'standard' || variant === 'no-frame-callback' ? 'standard' : 'managed']);
       if (!standalone) {
+        await page.waitForFunction(() => window.__histogramReads.length > 0);
+        assert.ok(await page.evaluate(() => window.__histogramReads.every(({ width, height }) =>
+          width <= 160 && height <= 120 && width / height === 16 / 9)),
+        'Histogram reads an aspect-preserving resized sample, well below Full HD');
         assert.deepEqual(await page.locator('.focus-canvas').evaluate((canvas) => [canvas.width, canvas.height]),
           [1280, 720], 'Grid peaking runs at HD despite a Full-HD decoded input');
         assert.deepEqual(await page.evaluate(() => window.__focusUploads.at(-1)),
@@ -205,7 +225,7 @@ try {
           video.play = () => Promise.resolve();
           video.pause();
         });
-        await page.waitForTimeout(1000);
+        await page.waitForTimeout(histogramTimeoutSeconds * 1000 - 750);
         const hasHistogram = () => {
           const canvas = document.querySelector('.camera-histogram canvas');
           return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
@@ -220,7 +240,7 @@ try {
           }
           return true;
         };
-        assert.ok(await page.evaluate(hasHistogram), 'Keep the histogram during a short frame gap');
+        assert.ok(await page.evaluate(hasHistogram), 'Keep the histogram until the configured timeout, including gaps above two seconds');
         await page.waitForFunction(histogramIsFlat, undefined, { timeout: 2000 });
         assert.ok(await page.locator('video').evaluate((video) => video.readyState >= 2),
           'A retained decoded frame must not keep the histogram populated');
@@ -261,10 +281,10 @@ try {
           await page.waitForFunction(() => document.querySelector('video').currentTime > .1);
           await page.waitForFunction(() => {
             const canvas = document.querySelector('.focus-canvas.active');
-            return canvas?.width === 1080 && canvas?.height === 1080;
+            return canvas?.width === 1920 && canvas?.height === 1080;
           });
           assert.deepEqual(await page.evaluate(() => window.__focusUploads.at(-1)),
-            { width: 1080, height: 1080, source: 'video' }, 'Square detail peaking uses the square ROI directly');
+            { width: 1920, height: 1080, source: 'video' }, 'Detail peaking uses the fixed Full-HD canvas');
           const url = new URL(streamRequests.at(-1), 'http://localhost');
           assert.equal(url.searchParams.get('view'), 'detail');
           assert.ok(Number(url.searchParams.get('zoom')) > 4);

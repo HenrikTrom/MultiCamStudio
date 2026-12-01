@@ -120,7 +120,9 @@ def run():
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
+        timeout_sec = float(os.environ.get("TEST_STREAMER_TIMEOUT_SEC", "3"))
         env = {**os.environ, "CAMERA_CALIBRATION_FILE": str(config), "STREAMER_PORT": str(port),
+               "STREAMER_TIMEOUT_SEC": str(timeout_sec),
                "ROS_IMAGE_TOPIC_TEMPLATE": topic_base + "{serial}/image_raw", "STREAMER_PREVIEW_FPS": "30", "STREAMER_ENCODER": os.environ.get("TEST_STREAMER_ENCODER", "libx264")}
         with (folder / "streamer.log").open("w+") as log:
             process = subprocess.Popen([EXECUTABLE], env=env, stdout=log, stderr=log)
@@ -170,6 +172,7 @@ def run():
                 assert all(b - a >= 32_000 for a, b in zip(timestamps, timestamps[1:])), timestamps
                 assert 8 < slow_rate < 12, slow_rate
                 snapshot = get("/api/cameras")
+                assert snapshot["offline_timeout_seconds"] == timeout_sec, snapshot
                 stats = snapshot["cameras"]
                 assert snapshot["configured_cameras"] == 4
                 assert snapshot["online_cameras"] == 3  # Invalid images are still topic traffic.
@@ -215,15 +218,17 @@ def run():
                 # Keep one MP4 session open across a camera stop/start. Its media
                 # timeline must skip the offline period and remain decodable.
                 with concurrent.futures.ThreadPoolExecutor() as pool:
-                    resumed = pool.submit(capture, port, 0, 4.5)
+                    resumed = pool.submit(capture, port, 0, timeout_sec + 2.5)
                     time.sleep(0.3)
                     pause_fast.set()
-                    time.sleep(2.5)
+                    time.sleep(max(.1, timeout_sec - .5))
+                    assert get("/api/cameras")["cameras"][0]["online"], "Camera went offline before its configured timeout"
+                    time.sleep(1)
                     snapshot = get("/api/cameras")
                     inactive = snapshot["cameras"][0]
                     assert not inactive["online"] and not inactive["preview_active"], inactive
                     assert inactive["input_fps"] == inactive["stream_fps"] == 0
-                    assert inactive["last_image_age_ms"] >= 2000
+                    assert inactive["last_image_age_ms"] >= timeout_sec * 1000
                     assert inactive["publisher_count"] == 1  # A publisher alone is not online.
                     assert snapshot["online_cameras"] == 3
                     pause_fast.clear()

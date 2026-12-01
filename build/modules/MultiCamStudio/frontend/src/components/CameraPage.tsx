@@ -53,9 +53,10 @@ function CameraTile({ camera, focus, streaming, expanded, onExpand }: {
   const [status, setStatus] = useState("Connecting…");
   const [pan, setPan] = useState({ x: .5, y: .5 });
   const [zoom, setZoom] = useState(1);
-  const detailScale = Math.min(1, 1920 / (camera.width || 1920), 1080 / (camera.height || 1080));
-  const detailWidth = Math.max(2, Math.floor(camera.width * detailScale / 2) * 2);
-  const detailHeight = Math.max(2, Math.floor(camera.height * detailScale / 2) * 2);
+  const fitScale = Math.min(1920 / (camera.width || 1920), 1080 / (camera.height || 1080));
+  const detailScale = Math.min(1, fitScale);
+  const detailWidth = Math.max(2, Math.floor(camera.width * fitScale / 2) * 2);
+  const detailHeight = Math.max(2, Math.floor(camera.height * fitScale / 2) * 2);
   const nativeZoom = 1 / detailScale;
   const session = useRef("");
   const roi = useRef({ ...pan, zoom });
@@ -172,8 +173,11 @@ function CameraTile({ camera, focus, streaming, expanded, onExpand }: {
           if (Math.abs(deltaX) + Math.abs(deltaY) > 2) dragged.current = true;
           const bounds = event.currentTarget.getBoundingClientRect();
           const outWidth = detailWidth, outHeight = detailHeight;
-          const displayWidth = Math.min(bounds.width, bounds.height * outWidth / (outHeight || 1));
-          const displayHeight = displayWidth * outHeight / (outWidth || 1);
+          // Account for letterboxing inside the fixed Full-HD encoded canvas.
+          const scale = demoMode ? Math.min(bounds.width / outWidth, bounds.height / outHeight)
+            : Math.min(bounds.width / 1920, bounds.height / 1080);
+          const displayWidth = outWidth * scale;
+          const displayHeight = outHeight * scale;
           setPan({
             x: Math.max(0, Math.min(1, pointer.panX - deltaX / (displayWidth || 1) * cropFractionX)),
             y: Math.max(0, Math.min(1, pointer.panY - deltaY / (displayHeight || 1) * cropFractionY)),

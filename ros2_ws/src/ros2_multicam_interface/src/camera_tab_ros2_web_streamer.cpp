@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <limits>
 #include <set>
+#include <cmath>
 
 #include <spdlog/spdlog.h>
 
@@ -144,6 +145,18 @@ std::string env_or(const char* name, const char* fallback) {
   return value && *value ? value : fallback;
 }
 
+std::chrono::nanoseconds preview_timeout() {
+  static const auto timeout = [] {
+    const auto text = env_or("STREAMER_TIMEOUT_SEC", "3");
+    std::size_t consumed = 0;
+    const double seconds = std::stod(text, &consumed);
+    if (consumed != text.size() || !std::isfinite(seconds) || seconds < .1 || seconds > 3600)
+      throw std::invalid_argument("STREAMER_TIMEOUT_SEC must be between 0.1 and 3600 seconds");
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(seconds));
+  }();
+  return timeout;
+}
+
 bool send_all(int socket, const void* data, std::size_t size) {
   const auto* bytes = static_cast<const std::uint8_t*>(data);
   while (size > 0 && running.load()) {
@@ -194,7 +207,7 @@ class WindowRate {
     return (times_.size() - 1) / std::chrono::duration<double>(times_.back() - times_.front()).count();
   }
   bool active(Clock::time_point now) const {
-    return total_ && now - last() < 2s;
+    return total_ && now - last() < preview_timeout();
   }
   Clock::time_point last() const { return last_; }
   std::uint64_t total() const { return total_; }
@@ -225,7 +238,7 @@ class Fmp4Channel {
         requested_encoder_(std::move(encoder)), view_(view) {
     fps_ = std::clamp(std::stoi(env_or(view.detail ? "STREAMER_DETAIL_FPS" : "STREAMER_PREVIEW_FPS",
                                       view.detail ? "20" : "10")), 1, kPreviewFps);
-    timeline_ = mccs::PreviewTimeline(std::chrono::nanoseconds(1000000000LL / fps_ + 1));
+    timeline_ = mccs::PreviewTimeline(std::chrono::nanoseconds(1000000000LL / fps_ + 1), preview_timeout());
     worker_ = std::thread([this] {
       try { encode_loop(); }
       catch (const std::exception& error) {
@@ -310,17 +323,19 @@ class Fmp4Channel {
       for (const auto& entry : details_) if (auto child = entry.second.lock()) details.push_back(child); }
     double detail_fps = 0;
     int detail_viewers = 0;
+    bool detail_active = false;
     for (const auto& child : details) {
       const auto status = child->metadata();
       detail_fps = std::max(detail_fps, status["stream_fps"].get<double>());
       detail_viewers += status["viewers"].get<int>();
+      detail_active = detail_active || status["preview_active"].get<bool>();
     }
     std::lock_guard<std::mutex> lock(fragment_mutex_);
     std::lock_guard<std::mutex> stats_lock(stats_mutex_);
     const auto now = Clock::now();
     const bool online = input_rate_.active(now);
     const bool overview_active = viewers_ > 0 && output_rate_.active(now) && !stop_.load();
-    const bool preview_active = overview_active || detail_fps > 0;
+    const bool preview_active = overview_active || detail_active;
     return {{"width", source_width}, {"height", source_height},
             {"preview_width", width_}, {"preview_height", height_}, {"viewers", viewers_.load()},
             {"detail_viewers", detail_viewers}, {"detail_fps", detail_fps},
@@ -374,7 +389,7 @@ class Fmp4Channel {
     av_packet_free(&packet_); av_frame_free(&frame_); avcodec_free_context(&codec_context_);
     stream_ = nullptr;
     initialization_segment_.clear(); muxed_bytes_.clear(); latest_fragment_ = {};
-    timeline_ = mccs::PreviewTimeline(std::chrono::nanoseconds(1000000000LL / fps_ + 1)); next_frame_ = {};
+    timeline_ = mccs::PreviewTimeline(std::chrono::nanoseconds(1000000000LL / fps_ + 1), preview_timeout()); next_frame_ = {};
   }
 
   void set_encoder_option(const char* name, const char* value) {
@@ -776,7 +791,7 @@ class RosCameraBank : public rclcpp::Node {
     return {{"streaming", true}, {"transport", "fmp4"}, {"cameras", cameras},
             {"configured_cameras", size()}, {"online_cameras", online_count},
             {"streaming_cameras", streaming_count}, {"rate_window_seconds", 2},
-            {"offline_timeout_seconds", 2}};
+            {"offline_timeout_seconds", std::chrono::duration<double>(preview_timeout()).count()}};
   }
 
  private:
@@ -1008,8 +1023,8 @@ mccs::PreviewView detail_view(const std::map<std::string, std::string>& query) {
   mccs::PreviewView view;
   view.detail = true;
   view.x = number("x", .5); view.y = number("y", .5); view.zoom = number("zoom", 1);
-  view.max_width = static_cast<int>(std::clamp(number("width", 1920), 2., 1920.)) & ~1;
-  view.max_height = static_cast<int>(std::clamp(number("height", 1080), 2., 1080.)) & ~1;
+  view.max_width = 1920;
+  view.max_height = 1080;
   if (view.zoom < 1 || view.zoom > 64 || view.x < 0 || view.x > 1 || view.y < 0 || view.y > 1)
     throw std::invalid_argument("Invalid ROI");
   return view;
@@ -1183,8 +1198,8 @@ int main(int argc, char** argv) {
     std::cout << "Usage: camera_tab_ros2_web_streamer [calibration.json] [port] [Mbit/s per camera]\n"
                  "       camera_tab_ros2_web_streamer --check-encoder [h264_nvenc|hevc_nvenc|libx264|auto] [width height channels]\n"
                  "Environment: CAMERA_CALIBRATION_FILE, ROS_IMAGE_TOPIC_TEMPLATE, "
-                 "STREAMER_PORT, STREAMER_BITRATE_MBIT, STREAMER_ENCODER=auto|libx264|h264_nvenc|hevc_nvenc\n"
-                 "Input: sensor_msgs/msg/Image rgb8; overview: up to 1280x720 at 10 Hz; detail: up to 1920x1080 at 20 Hz.\n";
+                 "STREAMER_PORT, STREAMER_BITRATE_MBIT, STREAMER_TIMEOUT_SEC (3), STREAMER_ENCODER=auto|libx264|h264_nvenc|hevc_nvenc\n"
+                 "Input: sensor_msgs/msg/Image rgb8; overview: up to 1280x720 at 10 Hz; detail: fixed 1920x1080 at 20 Hz.\n";
     return 0;
   }
   if (argc > 1 && std::string(argv[1]) == "--check-encoder") {

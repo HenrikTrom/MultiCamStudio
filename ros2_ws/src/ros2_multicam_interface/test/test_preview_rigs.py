@@ -95,19 +95,25 @@ def run():
                 assert status()['encoded_frames'] == before, 'Disconnected viewers must release the encoder'
                 # One persistent detail connection: move native ROI from red to blue.
                 connection = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
-                connection.request('GET', '/api/cameras/0/stream?view=detail&session=rig-test&x=0&y=0.5&zoom=4.688888889')
+                connection.request('GET', '/api/cameras/0/stream?view=detail&session=rig-test&x=0&y=0.5&zoom=4.688888889&width=320&height=240')
                 response = connection.getresponse(); assert response.status == 200
                 video = bytearray()
                 flags, _, payload = record(response); assert flags == 1; video.extend(payload)
                 flags, last_time, payload = record(response); assert flags & 2; video.extend(payload)
                 dimensions, path = probe(video)
-                assert dimensions == {'width': 1080, 'height': 1080}, dimensions
+                assert dimensions == {'width': 1920, 'height': 1080}, dimensions
                 def last_pixel():
                     output = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', str(path),
-                        '-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'])
+                        '-vf', 'crop=1080:1080:420:0,scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'])
                     return output[-3:]
                 pixel = last_pixel(); assert pixel[0] > 220 and pixel[2] < 30, tuple(pixel)
-                pause.set(); time.sleep(2.5); pause.clear()
+                wait(lambda: status()['last_image_age_ms'] < 200)
+                pause.set()
+                time.sleep(2.2)
+                assert status()['online'] and status()['preview_active'], 'Detail stays active until the three-second timeout'
+                time.sleep(1.3)
+                assert not status()['online'] and not status()['preview_active']
+                pause.clear()
                 for _ in range(2):
                     flags, timestamp, payload = record(response)
                     assert flags != 1 and timestamp > last_time
@@ -120,6 +126,15 @@ def run():
                     last_time = timestamp; video.extend(payload)
                 _, path = probe(video)
                 pixel = last_pixel(); assert pixel[2] > 220 and pixel[0] < 30, tuple(pixel)
+                for zoom in (1, 2.5, 4.688888889):
+                    request = urllib.request.Request(f'http://127.0.0.1:{port}/api/cameras/0/roi?session=rig-test&x=0.5&y=0.5&zoom={zoom}', method='POST')
+                    with urllib.request.urlopen(request, timeout=3) as update: assert json.load(update)['updated']
+                    for _ in range(3):
+                        flags, timestamp, payload = record(response)
+                        assert flags != 1 and timestamp > last_time
+                        last_time = timestamp; video.extend(payload)
+                    dimensions, _ = probe(video)
+                    assert dimensions == {'width': 1920, 'height': 1080}, (zoom, dimensions)
                 assert publisher.get_subscription_count() == 1, 'ROI must share the original ROS subscription'
                 assert status()['detail_viewers'] == 1
                 # Preview size/ROI must not affect the simultaneous PNG path.

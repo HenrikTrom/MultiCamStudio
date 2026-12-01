@@ -11,6 +11,7 @@ For a static showcase without ROS 2 or Docker, see the [GitHub Pages UI demo](ht
 ```sh
 git clone https://github.com/HenrikTrom/MultiCamStudio.git
 cd MultiCamStudio
+git checkout origin/ros2-jazzy
 git submodule update --init --remote --recursive
 ```
 

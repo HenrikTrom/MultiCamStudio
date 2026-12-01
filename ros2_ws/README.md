@@ -92,17 +92,23 @@ count, measured **Input Hz**, and measured **Preview Hz**. The header counts top
 actually delivering images, rather than configured IDs or advertised publishers.
 
 Rates use a sliding two-second window and the steady clock. A topic becomes
-offline after two seconds without an image; its displayed rates become zero.
+offline after three seconds without an image by default; its displayed rates become zero.
+Set `STREAMER_TIMEOUT_SEC=3` in `.env` to change this image-inactivity threshold
+(0.1–3600 seconds). Compose passes it to the preview service, which exposes the
+effective timeout to the GUI so histogram expiry uses the same value. This also
+sets the media-timeline gap threshold used when cameras resume.
 An advertised publisher without received images is not counted online. Invalid
 images still count as topic traffic, but show an image-format error and cannot
 produce a preview. A missing topic appears automatically when images arrive;
-preview connections retry after failures. The 30 Hz value is the preview ceiling,
-not an assumed source frequency. Preview Hz measures encoded output, rather than
+preview connections retry after failures. The configured preview frequency is a
+ceiling, not an assumed source frequency. Preview Hz measures encoded output, rather than
 browser rendering performance.
 
 The existing focus-peaking controls, histograms, grid layouts, enlargement, and
 light/dark themes remain available. Frozen/offline images are covered with their
 connection status instead of being labeled LIVE.
+Histograms read an aspect-preserving canvas sample bounded to 160 × 120 pixels
+at 10 Hz, below the Full-HD limit; they never read the original-resolution image.
 
 ## Image and transport contract
 
@@ -339,7 +345,7 @@ The validation script can also run directly inside the container:
 Camera metadata includes `online`, `preview_active`, `input_fps`, `stream_fps`,
 `publisher_count`, `received_frames`, `encoded_frames`, `invalid_frames`, and
 `last_image_age_ms`. `ready` means a valid input image is available; `online` means recent
-image traffic. `fps: 30` remains the advertised preview limit for compatibility.
+image traffic. `fps` reports the configured overview frequency cap.
 
 ## Production and development images
 
@@ -493,7 +499,7 @@ in red and no text overlays, and normal board detection and missing-board errors
 
 Synthetic ROS images verify rates, input validation, real HEVC/H.264 decoding, padded
 RGB rows, publisher-vs-image liveness, offline timeouts, and recovery. Preview media
-time skips gaps longer than the two-second offline timeout and resumes with a
+time skips gaps at or above the configured image-inactivity timeout and resumes with a
 keyframe, so camera stop/start does not leave an hours-long jump in an existing
 MP4 session. Active input timing is preserved; calibration uses ROS timestamps
 independently. `test_preview_timeline.cpp` simulates 20-hour and repeated stops
@@ -604,13 +610,15 @@ resources are released when the final viewer disconnects. All grid viewers share
 one encoder and one latest full-resolution image per camera.
 
 Clicking a live tile opens a separate detail session centered at that position.
-At **1:1**, the detail stream crops original pixels into an output bounded by
-1920 × 1080, retaining the original camera aspect ratio: square cameras use
+The detail stream always encodes a **1920 × 1080** canvas at every zoom level,
+including Fit, intermediate zooms, and small source images. The camera image keeps
+its original aspect ratio inside that canvas, with centered letterboxing where
+needed. At **1:1**, square cameras use
 1080 × 1080 crops, 4:3 cameras use 1440 × 1080 crops, and 16:9 cameras can use
 1920 × 1080 crops. The grid tiles use that same source aspect ratio.
 Dragging pans the crop; the wheel/slider zooms between **Fit** and **1:1**. Fit
 shows the complete image without changing its aspect ratio; zoom uses a uniform
-crop scale on both axes. Encoder dimensions are rounded to even pixels. ROI updates keep
+crop scale on both axes. Crop dimensions are rounded to even pixels. ROI updates keep
 the encoder dimensions and MP4 session unchanged. Detail focus peaking filters only
 the decoded crop, with a matching Full-HD processing limit; it does not filter the
 full-resolution source image. Both focus overlays preserve video aspect ratio.
@@ -619,8 +627,11 @@ while a detail view is open; hidden tabs and offscreen tiles also release their
 streams. Escape or the close button returns to the grid. Demo assets use local
 playback and do not request live ROI sessions.
 
-`STREAMER_PREVIEW_FPS` defaults to 10 and `STREAMER_DETAIL_FPS` to 20; both are
-bounded to 1–30 Hz and do not duplicate slower source frames. `STREAMER_ENCODER`
+Set `STREAMER_PREVIEW_FPS=10` in `.env` for the maximum grid preview frequency and
+`STREAMER_DETAIL_FPS=20` for the maximum expanded/zoomable preview frequency.
+These are the defaults; both settings accept 1–30 Hz and do not duplicate slower
+source frames. After changing them, run `docker compose up -d --force-recreate`
+to pass the new limits into the preview process. `STREAMER_ENCODER`
 accepts `libx264`, `h264_nvenc`, `hevc_nvenc`, or `auto`. Auto attempts H.264 NVENC
 then CPU H.264. The GPU Compose override now tries H.264 NVENC with CPU fallback for broad browser
 compatibility and rigs with limited hardware encoder sessions. Crop/resize and RGB-to-YUV conversion happen together on the CPU
@@ -648,7 +659,8 @@ The stream API supports:
 - `GET /api/cameras/<index>/stream`: shared overview.
 - `GET /api/cameras/<index>/stream?view=detail&session=<unique-id>&x=0.5&y=0.5&zoom=4.69`:
   viewer-specific detail from the shared input. Centers are normalized source
-  coordinates. Optional `width`/`height` bound its fixed output, up to 1920/1080.
+  coordinates. Output is fixed at 1920 × 1080; legacy `width`/`height` parameters
+  do not change the Full-HD canvas.
 - `POST /api/cameras/<index>/roi?session=<id>&x=0.6&y=0.4&zoom=3`:
   update only crop center/zoom. Output dimensions belong to the initial session.
 

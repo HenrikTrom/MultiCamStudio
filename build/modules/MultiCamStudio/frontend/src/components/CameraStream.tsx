@@ -87,6 +87,8 @@ export default function CameraStream({
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const focusRef = useRef(focus);
+  const timeoutRef = useRef(camera.inactivityTimeoutMs ?? 3000);
+  timeoutRef.current = camera.inactivityTimeoutMs ?? 3000;
   const [focusReady, setFocusReady] = useState(false);
 
   useEffect(() => { focusRef.current = focus; }, [focus]);
@@ -378,8 +380,6 @@ export default function CameraStream({
     const video = videoRef.current;
     if (!video || !enabled) return;
     const sample = document.createElement("canvas");
-    sample.width = 160;
-    sample.height = 120;
     const context = sample.getContext("2d", { willReadFrequently: true });
     if (!context) return;
     let lastFrameAt = performance.now();
@@ -402,13 +402,21 @@ export default function CameraStream({
         lastFrameAt = performance.now();
         dirty = true;
       }
-      if (performance.now() - lastFrameAt >= 2000) {
+      if (performance.now() - lastFrameAt >= timeoutRef.current) {
         if (!cleared) onHistogram(emptyHistogram());
         cleared = true;
         return;
       }
       if (video.readyState < 2 || !dirty) return;
       try {
+        // Read only a resized, aspect-preserving sample, bounded to 160x120
+        // (well below Full HD), even for high-resolution/demo video sources.
+        const scale = Math.min(1, 160 / video.videoWidth, 120 / video.videoHeight);
+        const width = Math.max(1, Math.floor(video.videoWidth * scale));
+        const height = Math.max(1, Math.floor(video.videoHeight * scale));
+        if (sample.width !== width || sample.height !== height) {
+          sample.width = width; sample.height = height;
+        }
         context.drawImage(video, 0, 0, sample.width, sample.height);
         const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
         const red = Array<number>(256).fill(0);

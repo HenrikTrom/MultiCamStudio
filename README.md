@@ -3,7 +3,7 @@
 A browser GUI for viewing ROS 2 Jazzy camera images, recording ROS bags and synchronized PNGs,
 and calibrating multi-camera setups.
 
-For a static showcase without ROS 2 or Docker, see the [GitHub Pages UI demo](demo/README.md).
+For a static showcase without ROS 2 or Docker, see the [GitHub Pages UI demo](https://henriktrom.github.io/MultiCamStudio/).
 
 ![Overview](/content/output.gif)
 
@@ -40,8 +40,9 @@ Set `ROS_CAMERA_CONTROL_SERVICE` in `.env` (default `/camera/start_stop`) to you
 sends `data: false`, and service output appears in each tab's terminal. Button
 label follows incoming images: Start stream when all topics are offline, Stop
 stream when any topic is online. The preview monitor stays running.
-The stream button is disabled when no images arrive, including in its Start
-state. Calibration, quick validation, and Record frame require images from every configured
+The stream button is disabled only when the camera control service is unavailable.
+Stopping acquisition leaves Start enabled even when no images arrive.
+Calibration, quick validation, and Record frame require images from every configured
 camera; offline actions are greyed out with an explanatory message.
 
 - **Streamer:** live RGB8 images, actual online-topic counts, input/preview rates,

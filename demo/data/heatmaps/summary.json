@@ -1,12 +1,12 @@
 {
-  "version": 1,
+  "version": 2,
   "session": "2026-11-30-09-49-57",
   "border_fraction": 0.1,
   "metric": "frames_with_corners_per_cell",
   "cameras": [
     {
       "serial": "19037266",
-      "file": "cam19037266.png",
+      "file": "cam19037266.svg",
       "total_frames": 30,
       "detected_frames": 30,
       "corner_observations": 1743,
@@ -837,7 +837,7 @@
     },
     {
       "serial": "19246521",
-      "file": "cam19246521.png",
+      "file": "cam19246521.svg",
       "total_frames": 30,
       "detected_frames": 28,
       "corner_observations": 1556,
@@ -1668,7 +1668,7 @@
     },
     {
       "serial": "20174578",
-      "file": "cam20174578.png",
+      "file": "cam20174578.svg",
       "total_frames": 30,
       "detected_frames": 26,
       "corner_observations": 1189,
@@ -2499,7 +2499,7 @@
     },
     {
       "serial": "19338645",
-      "file": "cam19338645.png",
+      "file": "cam19338645.svg",
       "total_frames": 30,
       "detected_frames": 29,
       "corner_observations": 1644,
@@ -3330,7 +3330,7 @@
     },
     {
       "serial": "19421325",
-      "file": "cam19421325.png",
+      "file": "cam19421325.svg",
       "total_frames": 30,
       "detected_frames": 28,
       "corner_observations": 1609,
@@ -4159,5 +4159,6 @@
       "grid_coverage_pct": 23.44,
       "border_coverage_pct": 0.81
     }
-  ]
+  ],
+  "image_format": "svg"
 }

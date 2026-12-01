@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from xml.etree import ElementTree as ET
 import urllib.error
 import urllib.request
 import cv2
@@ -78,11 +79,12 @@ def main():
         config.write_text(json.dumps({'serial_numbers': ids, 'main_cam_serial': ids[0], 'savedir': str(data / 'calibration'),
             'pattern_size_first': 11, 'pattern_size_second': 7, 'charuco_params_border_size': 1,
             'charuco_params_dict': 0, 'charuco_params_marker_border_pixel': 1,
-            'charuco_params_marker_to_square_ratio': 0.75, 'charuco_params_square_size': 80}))
+            'charuco_params_marker_to_square_ratio': 0.75, 'charuco_params_square_size': 80,
+            'calibration_capture_frames': 18, 'calibration_capture_interval_ms': 500}))
         environment = {**os.environ, 'PORT': '15173', 'STREAMER_PORT': '18080',
             'CAMERA_CALIBRATION_FILE': str(config), 'CALIBRATION_DATA': str(data),
             'ROS_IMAGE_TOPIC_TEMPLATE': prefix + '{serial}', 'STREAMER_ENCODER': 'libx264',
-            'CALIBRATION_CAPTURE_FRAMES': '18', 'CALIBRATION_CAPTURE_INTERVAL_MS': '200',
+            'CALIBRATION_CAPTURE_FRAMES': '3', 'CALIBRATION_CAPTURE_INTERVAL_MS': '60000',
             'RECORD_SYNC_TOLERANCE_MS': '3', 'RECORD_START_TIMEOUT_SEC': '10'}
         with (root / 'server.log').open('w+') as log:
             process = subprocess.Popen(['node', os.environ.get('MCCS_SERVER_SCRIPT', '/opt/mccs/web/server/server.mjs')],
@@ -120,13 +122,22 @@ def main():
                 capture = Path(state['sessionDirectory']) / 'capture'
                 manifest = json.loads((capture / 'session.json').read_text())
                 assert manifest['capture_format'] == 'png' and manifest['frames'] == 18, manifest
+                assert manifest['capture_interval_ns'] == 500_000_000, manifest
+                assert manifest['config']['calibration_capture_frames'] == 18
+                assert manifest['config']['calibration_capture_interval_ms'] == 500
+                timestamps = [json.loads(line) for line in (capture / 'frame_timestamps.jsonl').read_text().splitlines()]
+                for previous, current in zip(timestamps, timestamps[1:]):
+                    assert current['capture_elapsed_ns'] - previous['capture_elapsed_ns'] >= 500_000_000
+                    assert all(new - old >= 500_000_000 for old, new in
+                               zip(previous['source_timestamps_ns'], current['source_timestamps_ns']))
                 assert len(list((capture / 'images').glob('*.png'))) == 18 * len(ids)
                 heatmaps = Path(state['sessionDirectory']) / 'heatmaps'
                 coverage = json.loads((heatmaps / 'summary.json').read_text())
                 assert len(coverage['cameras']) == len(ids)
                 for camera in coverage['cameras']:
                     assert camera['detected_frames'] > 0 and camera['corner_observations'] > 0
-                    assert cv2.imread(str(heatmaps / camera['file'])) is not None
+                    assert camera['file'].endswith('.svg')
+                    assert ET.parse(heatmaps / camera['file']).getroot().tag == '{http://www.w3.org/2000/svg}svg'
                 assert len(state['heatmaps']['cameras']) == len(ids)
                 assert not list(capture.rglob('*.mp4'))
                 published = Path(state['sessionDirectory']) / 'Calibration640x480.json'

@@ -18,6 +18,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   const data = join(root, 'data'); await mkdir(data);
   const configPath = join(root, 'settings.json');
   const config = { serial_numbers: ['101', '202'], main_cam_serial: '101', savedir: join(data, 'calibration'),
+    calibration_capture_frames: 3, calibration_capture_interval_ms: 500,
     pattern_size_first: 11, pattern_size_second: 7, charuco_params_dict: 0,
     charuco_params_marker_border_pixel: 1, charuco_params_border_size: 1,
     charuco_params_square_size: 80, charuco_params_marker_to_square_ratio: 0.75 };
@@ -67,6 +68,12 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     writeFileSync(config.savedir+'/Calibration160x120.json',JSON.stringify({main_cam_serial:config.main_cam_serial,CAMERAS:config.serial_numbers.map(sn=>({SerialNumber:sn,Intrinsic:[100,0,80,0,100,60,0,0,1],Distortion:[0,0,0,0,0],Extrinsic:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}))}));`);
   const validator = await mock('validator', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
     const config=JSON.parse(readFileSync(process.argv[2]));mkdirSync(process.argv[3]);
+    if(config.__duplicates){
+      writeFileSync(process.argv[3]+'/duplicate_markers.jpg','duplicate marker preview');
+      writeFileSync(process.argv[3]+'/duplicate_markers.json',JSON.stringify({cameras:[{serial:'101',marker_ids:[17]}]}));
+      console.log(JSON.stringify({event:'error',error:'Calibration validation failed: Duplicate ArUco marker IDs detected (camera 101: IDs 17). Cover extra markers; see the validation preview.'}));
+      process.exit(1);
+    }
     writeFileSync(process.argv[3]+'/back_projeced3d.jpg','preview');
     writeFileSync(process.argv[3]+'/validation.json',JSON.stringify({passed:!config.__reject,points:10,mean_reprojection_error_px:config.__reject?20:0.2}));
     process.exit(config.__reject?1:0);`);
@@ -75,14 +82,15 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     mkdirSync(session+'/heatmaps');
     const cameras=config.serial_numbers.map(serial=>({serial,total_frames:3,detected_frames:2,
       corner_observations:20,grid_coverage_pct:40,border_coverage_pct:10}));
-    for(const camera of cameras)writeFileSync(session+'/heatmaps/cam'+camera.serial+'.png',
-      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/wAAAABJRU5ErkJggg==','base64'));
+    for(const camera of cameras){camera.file='cam'+camera.serial+'.svg';
+      writeFileSync(session+'/heatmaps/'+camera.file,'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640"><rect width="640" height="640" fill="#18201b"/></svg>')}
     writeFileSync(session+'/heatmaps/summary.json',JSON.stringify({cameras}));`);
   const socket = createServer(); await new Promise((done) => socket.listen(0, done));
   const streamerPort = socket.address().port; await new Promise((done) => socket.close(done));
   let clock = 0;
   let frozenClock = null;
   const app = await startMccs({ port: 0, streamerPort, executable: preview, config: configPath, dist: root,
+    cameraServiceAvailability: async () => false,
     dataRoot: data, bagRecorder: recorder, captureExecutable: capture, calibratorExecutable: calibrator,
     now: () => frozenClock ?? new Date(1795794000000 + clock++ * 1000),
     topicDiscovery: async () => [{ name: '/imu', types: ['sensor_msgs/msg/Imu'] }],
@@ -114,7 +122,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   for (const action of ['start', 'stop']) {
     const response = await post(`/local-api/camera-stream/${action}`);
     assert.equal(response.status, 503);
-    assert.match((await response.json()).error, /no images are arriving/);
+    assert.match((await response.json()).error, /service.*unavailable/);
   }
   const offlineFrame = await post('/local-api/recorder/frame');
   assert.equal(offlineFrame.status, 400);
@@ -167,6 +175,17 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   for (const delaySeconds of [-1, 301, 0.5, '1']) {
     assert.equal((await post('/local-api/calibration/run', { delaySeconds })).status, 400);
   }
+  for (const [key, values] of [['calibration_capture_frames', [2, 1.5, '3', 1000]],
+    ['calibration_capture_interval_ms', [0, null, '500', 60001]]]) {
+    for (const value of values) {
+      await writeFile(configPath, JSON.stringify({ ...config, [key]: value }));
+      const rejected = await post('/local-api/calibration/run', { delaySeconds: 0 });
+      assert.equal(rejected.status, 400);
+      assert.ok((await rejected.json()).error.includes(key));
+      assert.equal((await get('/local-api/calibration/status')).running, false);
+    }
+  }
+  await writeFile(configPath, JSON.stringify(config));
   for (let index = 0; index < 2; index++) {
     const requestedAt = Date.now();
     assert.equal((await post('/local-api/calibration/run', { delaySeconds: index === 0 ? 1 : 0 })).status, 202);
@@ -189,10 +208,13 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal(state.heatmaps.session, state.sessionDirectory.split('/').at(-1));
     assert.ok(!(await readdir(state.sessionDirectory)).includes('logs'));
     assert.equal(JSON.parse(await readFile(join(state.sessionDirectory, 'settings.json'))).savedir, state.sessionDirectory);
+    const snapshot = JSON.parse(await readFile(join(state.sessionDirectory, 'settings.json')));
+    assert.equal(snapshot.calibration_capture_frames, config.calibration_capture_frames);
+    assert.equal(snapshot.calibration_capture_interval_ms, config.calibration_capture_interval_ms);
     const image = await fetch(base + state.heatmaps.cameras[0].url);
     assert.equal(image.status, 200);
-    assert.equal(image.headers.get('content-type'), 'image/png');
-    assert.equal((await image.arrayBuffer()).byteLength > 8, true);
+    assert.equal(image.headers.get('content-type'), 'image/svg+xml');
+    assert.ok((await image.text()).includes('<svg'));
     assert.equal((await fetch(base + '/local-api/calibration/heatmaps/unknown')).status, 404);
     assert.equal((await fetch(base + '/local-api/calibration/heatmaps/101?session=old')).status, 404);
   }
@@ -214,6 +236,46 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal(quick.stages.calibrate, 'pending');
   assert.equal(quick.stages.validate, 'success');
   assert.deepEqual(quick.heatmaps, fullHeatmaps, 'Quick validation retains coverage of the recorded calibration');
+  // Duplicate markers fail validation but publish an annotated preview, including after restart.
+  for (const action of ['validate', 'run']) {
+    await writeFile(configPath, JSON.stringify({ ...config, __duplicates: true }));
+    assert.equal((await post(`/local-api/calibration/${action}`, { delaySeconds: 0 })).status, 202);
+    const conflict = await finished();
+    assert.equal(conflict.result.success, false);
+    assert.equal(conflict.result.resultAvailable, true);
+    assert.equal(conflict.result.previewKind, 'duplicate-markers');
+    assert.match(conflict.result.error, /Duplicate ArUco.*camera 101: IDs 17/);
+    assert.equal(conflict.stages.validate, 'error');
+    assert.equal(conflict.result.report, undefined, 'Detection failure has no reprojection statistics');
+    const preview = await fetch(base + '/local-api/calibration/result');
+    assert.equal(preview.headers.get('content-type'), 'image/jpeg');
+    assert.equal(await preview.text(), 'duplicate marker preview');
+    const index = JSON.parse(await readFile(join(data, 'calibration/latest.json')));
+    assert.equal(index.calibration, publishedPath, 'Duplicate markers must not publish a failed candidate');
+    assert.equal(index.preview, join(conflict.sessionDirectory, 'validation/duplicate_markers.jpg'));
+    const restored = createWorkflows({ config: configPath, dataRoot: data });
+    const server = createHttpServer((request, response) => {
+      const url = new URL(request.url, 'http://localhost');
+      void restored.handle(request, response, url.pathname, url);
+    });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    try {
+      const url = `http://127.0.0.1:${server.address().port}/local-api/calibration/`;
+      const status = await (await fetch(url + 'status')).json();
+      assert.equal(status.result.previewKind, 'duplicate-markers');
+      assert.equal(await (await fetch(url + 'result')).text(), 'duplicate marker preview');
+    } finally {
+      await restored.close();
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+  }
+  await writeFile(configPath, JSON.stringify(config));
+  await post('/local-api/calibration/validate');
+  const recovered = await finished();
+  assert.equal(recovered.result.success, true);
+  assert.equal(recovered.result.previewKind, undefined);
+  assert.equal(await (await fetch(base + '/local-api/calibration/result')).text(), 'preview');
   // The default countdown reserves calibration and can be cancelled without capture.
   assert.equal((await post('/local-api/calibration/run')).status, 202);
   let waiting = await get('/local-api/calibration/status');
@@ -282,10 +344,13 @@ test('offline heatmaps are discovered and restored after restarting the API', as
   await writeFile(join(root, 'calibration', session, 'result.json'), '{"success":true}');
   await writeFile(join(root, 'calibration', '2026-11-30-11-19-32', 'Calibration640x480.json'), '{"valid":false}');
   await writeFile(join(root, 'calibration', '2026-11-30-11-19-32', 'result.json'), '{"success":false}');
-  await writeFile(join(directory, 'cam101.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  await writeFile(join(directory, 'cam101.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  await writeFile(join(directory, 'cam202.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   await writeFile(join(directory, 'summary.json'), JSON.stringify({ cameras: [{ serial: '101',
     total_frames: 30, detected_frames: 28, corner_observations: 1200,
-    grid_coverage_pct: 40, border_coverage_pct: 5 }] }));
+    grid_coverage_pct: 40, border_coverage_pct: 5 }, { serial: '202', file: 'cam202.png',
+    total_frames: 30, detected_frames: 25, corner_observations: 1100,
+    grid_coverage_pct: 35, border_coverage_pct: 4 }] }));
   const start = async () => {
     const workflows = createWorkflows({ config: join(root, 'unused.json'), dataRoot: root });
     const server = createHttpServer(async (request, response) => {
@@ -309,6 +374,15 @@ test('offline heatmaps are discovered and restored after restarting the API', as
       assert.deepEqual(await (await fetch(api.base + '/local-api/calibration/latest-json')).json(), { valid: true },
         'Recovery must skip newer failed calibration candidates');
       assert.equal((await fetch(api.base + state.heatmaps.cameras[0].url, { method: 'HEAD' })).status, 200);
+      assert.equal((await fetch(api.base + state.heatmaps.cameras[0].url, { method: 'HEAD' })).headers.get('content-type'), 'image/svg+xml');
+      assert.equal((await fetch(api.base + state.heatmaps.cameras[1].url, { method: 'HEAD' })).headers.get('content-type'), persisted ? 'image/svg+xml' : 'image/png',
+        'Existing PNG reports remain readable');
+      if (!persisted) {
+        await writeFile(join(directory, 'cam202.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+        await rm(join(directory, 'cam202.png'));
+        assert.equal((await fetch(api.base + state.heatmaps.cameras[1].url)).headers.get('content-type'), 'image/svg+xml',
+          'Upgrading a cached PNG report to SVG must not leave a broken image URL');
+      }
       assert.equal((await fetch(api.base + '/local-api/calibration/heatmaps/101?session=unknown')).status, 404);
     } finally { await api.close(); }
   }

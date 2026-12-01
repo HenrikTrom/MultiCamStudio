@@ -2,6 +2,7 @@
 """Exercise the real SetBool client against an isolated synthetic camera service."""
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -80,6 +81,46 @@ class CameraControlTest(unittest.TestCase):
             self.assertIn('did not respond', result.stderr)
         finally:
             type(self).delay = 0
+
+    def test_watch_availability_without_sending_requests(self):
+        name = self.service_name + '/availability'
+        requests = []
+        def handle(request, response):
+            requests.append(request.data)
+            return response
+        service = self.node.create_service(SetBool, name, handle)
+        process = subprocess.Popen([sys.executable, self.script, '--service', name, '--watch'],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        states = queue.Queue()
+        def read():
+            for line in process.stdout:
+                try:
+                    states.put(json.loads(line)['available'])
+                except (ValueError, KeyError):
+                    pass
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        def wait_for(value):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if states.get(timeout=max(0.1, deadline - time.monotonic())) == value:
+                    return
+            self.fail(f'Service availability did not become {value}')
+        try:
+            wait_for(True)
+            self.assertEqual(requests, [])
+            self.node.destroy_service(service)
+            service = None
+            wait_for(False)
+            self.assertEqual(requests, [])
+        finally:
+            if service is not None:
+                self.node.destroy_service(service)
+            process.terminate()
+            process.wait(timeout=5)
+            reader.join(timeout=2)
+            process.stdout.close()
+            process.stderr.close()
 
 
 if __name__ == '__main__':

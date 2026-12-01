@@ -3,7 +3,6 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Play, Square } from "lucide-react";
 import { getCameraStreamStatus, loadCameras, makeLog, startCameraStream, stopCameraStream,
   type Camera, type LogEntry } from "../api/backend";
-import ActionError from "./ActionError";
 
 function useCameraState() {
   const [cameras, setCameras] = useState<Camera[]>([]);
@@ -11,6 +10,9 @@ function useCameraState() {
   const [streaming, setStreaming] = useState(false);
   const [connected, setConnected] = useState(false);
   const [serviceBusy, setServiceBusy] = useState(false);
+  const [serviceAvailable, setServiceAvailable] = useState(false);
+  const [serviceName, setServiceName] = useState("");
+  const [requestedRunning, setRequestedRunning] = useState<boolean | null>(null);
   const [commandBusy, setCommandBusy] = useState(false);
   const [error, setError] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
@@ -24,11 +26,15 @@ function useCameraState() {
     let active = true;
     let timer: number;
     const poll = async () => {
+      let controlReachable = false;
       try {
         const status = await getCameraStreamStatus(after.current);
+        controlReachable = true;
         if (!active) return;
         setRosDomainId(status.rosDomainId);
         setServiceBusy(status.busy);
+        setServiceAvailable(status.serviceAvailable);
+        setServiceName(status.service);
         setStreaming(status.streaming);
         if (status.streaming && !wasStreaming.current) setGeneration((value) => value + 1);
         wasStreaming.current = status.streaming;
@@ -41,10 +47,13 @@ function useCameraState() {
         const discovered = await loadCameras();
         if (!active) return;
         setCameras(discovered);
+        const observedRunning = demoMode ? status.streaming : discovered.some((camera) => camera.online);
+        setRequestedRunning((requested) => requested === observedRunning ? null : requested);
         setConnected(true);
         setError("");
       } catch (reason) {
         if (active) {
+          if (!controlReachable) setServiceAvailable(false);
           setConnected(false);
           setError(reason instanceof Error ? reason.message : "Camera monitoring unavailable");
           setCameras((current) => current.map((camera) => ({ ...camera,
@@ -63,7 +72,7 @@ function useCameraState() {
     commanding.current = true;
     setCommandBusy(true);
     try {
-      await (running ? startCameraStream() : stopCameraStream());
+      setRequestedRunning(await (running ? startCameraStream() : stopCameraStream()));
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "Camera service request failed";
       setLogs((current) => [...current, makeLog(nextLogId.current++, message, "warning")].slice(-2000));
@@ -79,11 +88,10 @@ function useCameraState() {
   const offline = cameras.filter((camera) => !camera.online);
   const captureError = monitoringError || (offline.length
     ? `Offline ROS 2 topics: ${offline.map((camera) => camera.topic || camera.name).join(", ")}. Images are required from every configured camera.` : "");
-  const streamError = monitoringError || (!cameras.some((camera) => camera.online)
-    ? "All ROS 2 camera topics are offline. No images are arriving." : "");
+  const serviceStatus = !serviceAvailable ? `service ${serviceName || "…"} unavailable` : "";
 
   return { cameras, rosDomainId, streaming, connected, busy: serviceBusy || commandBusy, error, logs, generation,
-    captureError, streamError,
+    captureError, serviceStatus, serviceAvailable, requestedRunning,
     onlineCount: cameras.filter((camera) => camera.online).length,
     clearLogs: () => setLogs([]), change };
 }
@@ -102,9 +110,9 @@ export function useCameraService() {
 }
 
 export function CameraControls() {
-  const { cameras, rosDomainId, onlineCount, streaming, busy, error, streamError, change } = useCameraService();
-  const running = demoMode ? streaming : onlineCount > 0;
-  const blockedReason = !demoMode && streamError ? `Cannot ${running ? "stop" : "start"} stream: ${streamError}` : "";
+  const { cameras, rosDomainId, onlineCount, streaming, busy, error, serviceStatus, requestedRunning, change } = useCameraService();
+  const running = requestedRunning ?? (demoMode ? streaming : onlineCount > 0);
+  const blockedReason = demoMode ? "" : serviceStatus;
   return <div className="camera-service-controls">
     <div className="header-status" role="status">
       <span className={running ? "status-pulse" : "status-pulse offline"} />
@@ -114,13 +122,14 @@ export function CameraControls() {
           `${cameras.filter((camera) => camera.previewActive).length} previews active · 30 Hz limit`}</small></div>
     </div>
     <div className="stream-controls" aria-label="Camera stream controls" aria-busy={busy}>
-      <button className="secondary-button stream-toggle" type="button" disabled={Boolean(blockedReason) || busy}
-        aria-describedby={blockedReason ? "stream-topic-error" : undefined} title={blockedReason || undefined}
+      <button className="secondary-button stream-toggle" type="button" disabled={Boolean(blockedReason)}
+        aria-describedby={blockedReason ? "stream-service-status" : undefined} title={blockedReason || undefined}
         onClick={() => void change(!running)}>
         {running ? <Square size={13} fill="currentColor" /> : <Play size={14} />}
         {running ? "Stop stream" : "Start stream"}
       </button>
     </div>
-    <ActionError id="stream-topic-error" message={blockedReason} />
+    {blockedReason && <small id="stream-service-status" className="stream-service-status" role="status"
+      title={blockedReason}>{blockedReason}</small>}
   </div>;
 }

@@ -83,7 +83,8 @@ function cameraGeometry(data: CalibrationData): CameraGeometry[] {
 
 function Scene({ data, referenceSerial }: { data: CalibrationData; referenceSerial: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<{ pointerId: number; mode: "rotate" | "pan"; x: number; y: number; pivot: Point3 } | null>(null);
+  const dragRef = useRef<{ pointerId: number; mode: "rotate" | "pan"; buttonMask: number;
+    x: number; y: number; pivot: Point3 } | null>(null);
   const orbitDepth = useRef(0);
   const [dragMode, setDragMode] = useState<"rotate" | "pan" | null>(null);
   const [size, setSize] = useState({ width: 800, height: 540 });
@@ -184,7 +185,8 @@ function Scene({ data, referenceSerial }: { data: CalibrationData; referenceSeri
       onContextMenu={(event) => event.preventDefault()}
       onAuxClick={(event) => event.preventDefault()}
       onPointerDown={(event) => {
-        const mode = event.button === 2 ? "rotate" : event.button === 1 ? "pan" : null;
+        const touch = event.pointerType === "touch";
+        const mode = touch || event.button === 2 ? "rotate" : event.button === 1 ? "pan" : null;
         if (!mode || dragRef.current) return;
         event.preventDefault();
         const bounds = event.currentTarget.getBoundingClientRect();
@@ -195,14 +197,15 @@ function Scene({ data, referenceSerial }: { data: CalibrationData; referenceSeri
           center: transform(camera.center), corners: camera.corners.map(transform),
         })), size, view.zoom, orbitDepth.current) : [0, 0, orbitDepth.current] as Point3;
         orbitDepth.current = pivot[2];
-        dragRef.current = { pointerId: event.pointerId, mode, x: event.clientX, y: event.clientY, pivot };
+        dragRef.current = { pointerId: event.pointerId, mode, buttonMask: touch ? 1 : mode === "rotate" ? 2 : 4,
+          x: event.clientX, y: event.clientY, pivot };
         setDragMode(mode);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
         const drag = dragRef.current;
         if (!drag || drag.pointerId !== event.pointerId) return;
-        if (!(event.buttons & (drag.mode === "rotate" ? 2 : 4))) { endDrag(event); return; }
+        if (!(event.buttons & drag.buttonMask)) { endDrag(event); return; }
         event.preventDefault();
         const dx = event.clientX - drag.x;
         const dy = event.clientY - drag.y;
@@ -257,7 +260,7 @@ export default function Calibration3DDialog({ onClose }: { onClose: () => void }
       <section className="calibration-3d-dialog" role="dialog" aria-modal="true" aria-labelledby="calibration-3d-title">
         <header>
           <div><h2 id="calibration-3d-title">Camera field of view</h2>
-            <p id="calibration-3d-controls">Select a camera origin · Right-drag to orbit around the cursor · Middle-drag to pan · Scroll to zoom</p></div>
+            <p id="calibration-3d-controls">Select a camera origin · Touch-drag or right-drag to orbit · Middle-drag to pan · Scroll to zoom</p></div>
           <button className="modal-close" type="button" onClick={onClose} aria-label="Close 3D view"><X size={18} /></button>
         </header>
         {data && (

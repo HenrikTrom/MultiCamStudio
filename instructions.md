@@ -99,10 +99,11 @@ The single grey stream button in every tab shows **Start stream** while all
 configured camera topics are offline, and **Stop stream** while any topic is
 delivering images. It calls `ROS_CAMERA_CONTROL_SERVICE` with `data: true` or
 `data: false`, respectively. Service requests, responses, and errors appear in
-each tab's terminal. The button is disabled during a service call, when
-monitoring is unavailable, or when no camera topic is delivering images. This
-also disables **Start stream** when all topics are offline. A message beneath
-the button explains why it is unavailable.
+each tab's terminal. The button is disabled only when the camera control service
+is unavailable. Its availability is discovered independently of image topics,
+so stopping acquisition leaves Start enabled. While a request is pending,
+additional clicks are ignored to prevent overlapping calls. A message beneath
+the button identifies an unavailable service.
 The status follows received images, including the two-second offline timeout,
 so it also tracks camera changes made outside MCCS. The preview monitor remains
 running when acquisition stops. Service discovery and response waits are bounded;
@@ -155,14 +156,27 @@ board degrades calibration accuracy.
    immediately. Your browser remembers the delay; Cancel calibration also cancels
    the countdown. Move the board through different positions and angles
    during capture (30 synchronized sets over about 15 seconds by default).
+   Configure the number of sets with `calibration_capture_frames` and their spacing
+   with `calibration_capture_interval_ms` in `cfg/CameraCalibrationSettings.json`.
+   Defaults are 30 and 500 ms. The minimum spacing is 0.5 seconds; smaller positive
+   values are raised to 500 ms. Changes apply to the next calibration run.
 3. Keep it visible for the final live-image validation. The GUI reports the
    capture, solve, and validation stages and shows the reprojection result.
 4. Use Quick validation later to check the latest calibration without solving
    again. Quick validation starts immediately, without a countdown. The 3D view
    and Copy calibration controls use the published result.
 
-In the 3D view, drag with the right mouse button to orbit around the point under
-the cursor when the drag begins. Camera geometry supplies the depth; empty space
+Validation checks every camera for duplicate ArUco marker IDs. If it finds any,
+the Validation preview shows only affected camera images, with repeated markers
+boxed in red. Images contain no text overlays; the error message identifies the
+cameras and IDs. Click the preview to
+enlarge it. Cover or move extra markers outside the board, then retry Quick
+validation. The diagnostic images and `duplicate_markers.json` are saved in the
+attempt's `validation/` directory; this failure leaves the published calibration intact.
+
+In the 3D view, drag with one finger on a touchscreen or with the right mouse
+button to orbit around the point where the drag begins. Camera geometry supplies
+the depth; empty space
 uses the current orbit-depth plane. Rotation is continuous in every direction:
 horizontal drags rotate around the screen's vertical axis, vertical drags around
 its horizontal axis, and diagonal drags around the perpendicular screen axis.

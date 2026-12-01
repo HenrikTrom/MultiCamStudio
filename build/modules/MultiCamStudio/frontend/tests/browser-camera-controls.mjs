@@ -47,6 +47,7 @@ try {
   let busy = false;
   let reject = false;
   let monitoring = true;
+  let serviceAvailable = false;
   let release;
   const finishRequest = async () => {
     const deadline = Date.now() + 5000;
@@ -92,7 +93,7 @@ try {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path === '/local-api/camera-stream/status') return route.fulfill({ json: {
-      streaming: true, busy, service: '/test/cameras', rosDomainId: '97',
+      streaming: true, busy, serviceAvailable, service: '/test/cameras', rosDomainId: '97',
       logs: logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)),
     } });
     if (/\/camera-stream\/(start|stop)$/.test(path)) {
@@ -122,6 +123,9 @@ try {
       return route.fulfill({ json: { ...calibration, serverTime: serverTime() } });
     }
     if (path === '/local-api/calibration/latest-json') return route.fulfill({ json: calibrationData });
+    if (path === '/local-api/calibration/result') return route.fulfill({
+      contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="#333"/><rect x="300" y="300" width="80" height="80" stroke="red" stroke-width="5"/></svg>',
+    });
     if (path.startsWith('/local-api/calibration/heatmaps/')) return route.fulfill({
       contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="928"><rect width="1024" height="928" fill="#171e1a"/><rect x="100" y="100" width="500" height="600" fill="#bb4477"/><text x="100" y="60" fill="white">Recorded corner coverage</text></svg>',
     });
@@ -156,10 +160,10 @@ try {
       .map((property) => [property, style[property]]));
   });
   const waitForState = async (count) => {
-    await page.waitForFunction((count) => document.querySelector('.header-status strong')?.textContent === `${count} / 2 topics online` &&
+    await page.waitForFunction(({ count, available }) => document.querySelector('.header-status strong')?.textContent === `${count} / 2 topics online` &&
       document.querySelectorAll('.stream-controls button').length === 1 &&
       document.querySelector('.stream-controls button')?.textContent === (count > 0 ? 'Stop stream' : 'Start stream') &&
-      document.querySelector('.stream-controls button')?.disabled === (count === 0), count);
+      document.querySelector('.stream-controls button')?.disabled === !available, { count, available: serviceAvailable });
   };
   const navigate = async (tab) => {
     await page.getByRole('button', { name: tab, exact: true }).click();
@@ -177,8 +181,14 @@ try {
   const recordFrame = page.getByRole('button', { name: 'Record frame', exact: true });
   assert.ok(await recordFrame.isDisabled());
   assert.match(await page.locator('#frame-topic-error').innerText(), /Cannot record frame.*camera_1.*camera_2/);
-  const offlineErrorStyle = await visualStyle(page.locator('#stream-topic-error'));
-  assert.deepEqual(await visualStyle(page.locator('#frame-topic-error')), offlineErrorStyle);
+  const offlineErrorStyle = await visualStyle(page.locator('#frame-topic-error'));
+  const serviceStatus = page.locator('#stream-service-status');
+  assert.equal(await serviceStatus.innerText(), 'service /test/cameras unavailable');
+  assert.equal(await serviceStatus.getAttribute('role'), 'status');
+  const statusStyle = await visualStyle(serviceStatus);
+  const statusChannels = statusStyle.color.match(/\d+/g).slice(0, 3).map(Number);
+  assert.ok(Math.max(...statusChannels) - Math.min(...statusChannels) < 15, 'Optional service status is grey');
+  assert.equal(statusStyle.borderTopWidth, '0px');
   await page.screenshot({ path: '/artifacts/mccs-offline-record-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.locator('.page').evaluate((element) => element.scrollWidth <= element.clientWidth), 'Record error fits on mobile');
@@ -196,7 +206,7 @@ try {
   }
   assert.deepEqual(calls, []);
   assert.deepEqual(calibrationCalls, []);
-  assert.match(await page.locator('#stream-topic-error').innerText(), /Cannot start stream.*No images/);
+  assert.equal(await serviceStatus.innerText(), 'service /test/cameras unavailable');
   assert.match(await page.locator('#calibration-topic-error').innerText(), /Cannot run calibration.*camera_1.*camera_2/);
   assert.match(await page.locator('#validation-topic-error').innerText(), /Cannot run quick validation.*camera_1.*camera_2/);
   assert.deepEqual(await visualStyle(page.locator('#calibration-topic-error')), offlineErrorStyle);
@@ -206,7 +216,15 @@ try {
   assert.ok(await page.locator('.page').evaluate((element) => element.scrollWidth <= element.clientWidth), 'Offline messages fit on mobile');
   await page.screenshot({ path: '/artifacts/mccs-offline-actions-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1536, height: 1100 });
-  online = 2;
+  serviceAvailable = true;
+  for (const tab of ['Streamer', 'Record', 'Calibration']) {
+    await navigate(tab);
+    await waitForState(0);
+    assert.ok(await toggle.isEnabled(), 'Start is enabled with no images if the control service is available');
+  }
+  await toggle.click();
+  await page.waitForFunction(() => document.querySelector('.stream-controls')?.getAttribute('aria-busy') === 'true');
+  await finishRequest();
   await waitForState(2);
   assert.ok(await offlineRun.isEnabled());
   assert.ok(await offlineQuick.isEnabled());
@@ -225,14 +243,22 @@ try {
   }
   await toggle.click();
   await page.waitForFunction(() => document.querySelector('.stream-controls')?.getAttribute('aria-busy') === 'true');
-  assert.ok(await toggle.isDisabled());
+  assert.ok(await toggle.isEnabled(), 'Pending calls do not grey out an available service');
+  await toggle.click();
+  assert.deepEqual(calls, [true, false], 'Repeated clicks cannot submit overlapping service calls');
   await navigate('Record');
   await navigate('Calibration');
-  assert.ok(await toggle.isDisabled());
+  assert.ok(await toggle.isEnabled());
   await finishRequest();
   await waitForState(0);
   await page.getByText('[camera-control] Response: success=true, Acquisition false', { exact: true }).waitFor();
-  assert.deepEqual(calls, [false]);
+  assert.deepEqual(calls, [true, false]);
+  assert.ok(await toggle.isEnabled(), 'Stopping the stream must leave Start enabled');
+  await toggle.click();
+  await page.waitForFunction(() => document.querySelector('.stream-controls')?.getAttribute('aria-busy') === 'true');
+  await finishRequest();
+  await waitForState(2);
+  assert.deepEqual(calls, [true, false, true], 'A stopped stream can be restarted');
 
   // Partial and externally changed acquisition states update every tab.
   online = 1;
@@ -265,7 +291,11 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-camera-controls-mobile.png', fullPage: true });
   monitoring = false;
   await page.getByText('Camera monitoring unavailable', { exact: true }).waitFor();
-  assert.ok(await toggle.isDisabled());
+  assert.ok(await toggle.isEnabled(), 'Preview monitoring failure does not block an available control service');
+  serviceAvailable = false;
+  await page.waitForFunction(() => document.querySelector('.stream-controls button')?.disabled);
+  assert.equal(await serviceStatus.innerText(), 'service /test/cameras unavailable');
+  serviceAvailable = true;
   monitoring = true;
   online = 2;
   await waitForState(2);
@@ -324,6 +354,27 @@ try {
     await delay.fill(invalid);
     assert.ok(await run.isDisabled());
   }
+
+  // Failed detection must show the duplicate marker images, with the right legend.
+  calibration = { ...idleCalibration(), stages: { capture: 'pending', calibrate: 'pending', validate: 'error' },
+    result: { success: false, resultAvailable: true, previewKind: 'duplicate-markers', finishedAt: 1,
+      error: 'Duplicate ArUco marker IDs detected (camera 101: IDs 17). Cover extra markers.' } };
+  const diagnostic = page.getByRole('img', { name: 'Validation camera images with duplicate marker IDs highlighted in red', exact: true });
+  await diagnostic.waitFor();
+  await page.waitForFunction(() => document.querySelector('.calibration-result')?.naturalWidth > 0);
+  assert.ok(await page.getByText('Red boxes: duplicate marker IDs · Click the preview to enlarge', { exact: true }).isVisible());
+  assert.equal(await page.getByText('Green: detected corners · Red: reprojected corners', { exact: true }).count(), 0);
+  assert.ok(await page.getByRole('status').filter({ hasText: 'Duplicate ArUco' }).isVisible());
+  assert.equal(await page.getByText(/Mean reprojection error:/).count(), 0);
+  await diagnostic.click();
+  assert.ok(await page.locator('.validation-preview.fullscreen').isVisible());
+  await page.screenshot({ path: '/artifacts/mccs-duplicate-markers-preview.png', fullPage: true });
+  await diagnostic.click();
+  calibration.result = { success: true, resultAvailable: true, finishedAt: 2,
+    report: { mean_reprojection_error_px: 0.2, points: 57 } };
+  await page.getByRole('img', { name: 'Calibration reprojection on the reference camera', exact: true }).waitFor();
+  assert.ok(await page.getByText('Green: detected corners · Red: reprojected corners', { exact: true }).isVisible());
+  assert.ok(await page.getByText('Mean reprojection error: 0.20 px · 57 shared corners', { exact: true }).isVisible());
 
   await page.setViewportSize({ width: 1536, height: 1100 });
   const heatmaps = page.getByRole('region', { name: 'Corner coverage heatmaps' });
@@ -469,6 +520,45 @@ try {
   await reference.click();
   await settle();
   await page.screenshot({ path: '/artifacts/mccs-3d-mouse-controls.png', fullPage: true });
+  // Real touch input must rotate the scene and release capture on lift or cancellation.
+  const touchSession = await page.context().newCDPSession(page);
+  await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  const touchDrag = async (dx, dy, finish = 'touchEnd') => {
+    const bounds = await scene.boundingBox();
+    const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+    await touchSession.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x, y, id: 1 }],
+    });
+    assert.ok(await scene.evaluate((canvas) => canvas.classList.contains('rotate')),
+      'Touch contact starts rotation');
+    for (let step = 1; step <= 8; step++) {
+      await touchSession.send('Input.dispatchTouchEvent', {
+        type: 'touchMove', touchPoints: [{ x: x + dx * step / 8, y: y + dy * step / 8, id: 1 }],
+      });
+    }
+    await touchSession.send('Input.dispatchTouchEvent', { type: finish, touchPoints: [] });
+    await settle();
+    assert.equal(await scene.evaluate((canvas) => canvas.classList.contains('rotate')), false,
+      'Lifting or cancelling a touch releases rotation');
+  };
+  const scrollBeforeTouch = await page.evaluate(() => window.scrollY);
+  const beforeTouch = await snapshot();
+  await touchDrag(90, 0);
+  const touchHorizontal = await snapshot();
+  assert.notEqual(touchHorizontal.image, beforeTouch.image, 'One-finger horizontal drag rotates the scene');
+  assert.deepEqual(touchHorizontal.centers['#5f8ed6'], touchHorizontal.viewportCenter,
+    'Touch rotation keeps the point under the finger anchored');
+  await reference.click();
+  await settle();
+  await touchDrag(0, 90, 'touchCancel');
+  const touchVertical = await snapshot();
+  assert.notEqual(touchVertical.image, beforeTouch.image, 'One-finger vertical drag rotates the scene');
+  await touchDrag(70, 35);
+  assert.notEqual((await snapshot()).image, touchVertical.image, 'A new touch works after cancellation');
+  assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeTouch, 'Scene gestures do not scroll the page');
+  await page.screenshot({ path: '/artifacts/mccs-3d-touch-controls.png', fullPage: true });
+  await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await touchSession.detach();
   await page.getByRole('button', { name: 'Close 3D view', exact: true }).click();
   await navigate('Record');
   const frameButton = page.getByRole('button', { name: 'Record frame', exact: true });
@@ -506,7 +596,7 @@ try {
   await assertThemeActions('light');
   await page.screenshot({ path: '/artifacts/mccs-record-actions-light.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('PASS: camera controls/countdown; cursor-anchored 3D orbit, unrestricted vertical turns, screen-relative axes, stable reference selection, pan/zoom; shared action styles and red icons in both themes');
+  console.log('PASS: camera controls/countdown; mouse and touch 3D orbit, touch release/cancellation, unrestricted vertical turns, stable reference selection, pan/zoom; shared action styles and red icons in both themes');
 } finally {
   clearTimeout(captureTimer);
   await browser.close();

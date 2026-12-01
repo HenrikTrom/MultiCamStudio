@@ -108,6 +108,7 @@ export default function CalibrationPage() {
   const runError = demoMode ? demoReadOnlyReason : captureError ? `Cannot run calibration: ${captureError}` : "";
   const validationError = demoMode ? demoReadOnlyReason : captureError ? `Cannot run quick validation: ${captureError}` : "";
   const showCountdown = Boolean(status?.running && status.captureStartsAt != null && countdown && countdown > 0);
+  const duplicatePreview = status?.result?.previewKind === "duplicate-markers";
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Calibration</h1>
       <p>Capture synchronized images, solve camera parameters, and validate against live ROS images.</p></div><CameraControls /></header>
@@ -137,7 +138,7 @@ export default function CalibrationPage() {
         <button className={`gif-placeholder expandable${guideExpanded ? " fullscreen" : ""}`} onClick={() => setGuideExpanded(!guideExpanded)}>
           <img className="calibration-guide-gif" src={assetUrl(calibrationGuideUrl)} alt="Move the calibration board through the camera views" />
         </button>
-        <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, capture starts when synchronized frames arrive. Keep the board visible for live validation after capture.</p>
+        <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, synchronized image sets are saved at least 0.5 seconds apart. Keep the board visible for live validation after capture.</p>
         {status?.captureProgress && status.running && <p className="recorder-note">Captured {status.captureProgress.frames} / {status.captureProgress.target_frames} synchronized image sets.</p>}
         <div className="form-stack calibration-delay">
           <label>Capture delay (seconds)<input type="number" min="0" max="300" step="1"
@@ -156,9 +157,13 @@ export default function CalibrationPage() {
         {status?.sessionDirectory && <p className="recorder-note">Session: <code>{status.sessionDirectory}</code></p>}
       </section>
       <section className="surface preview-card">
-        <div className="section-title"><div className="title-icon"><Image size={19} /></div><div><h2>Validation preview</h2><p>Green: detected corners · Red: reprojected corners</p></div></div>
+        <div className="section-title"><div className="title-icon"><Image size={19} /></div><div><h2>Validation preview</h2><p>{duplicatePreview
+          ? "Red boxes: duplicate marker IDs · Click the preview to enlarge"
+          : "Green: detected corners · Red: reprojected corners"}</p></div></div>
         {previewMissing && demoMode ? <div className="validation-preview"><p>Add the calibrated board image configured in demo/config.json.</p></div> : status?.result?.resultAvailable && !status.running ? <button className={`validation-preview expandable${previewExpanded ? " fullscreen" : ""}`} onClick={() => setPreviewExpanded(!previewExpanded)}>
-          <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${status.result.finishedAt ?? 0}`} alt="Calibration reprojection on the reference camera" onError={() => setPreviewMissing(true)} />
+          <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${status.result.finishedAt ?? 0}`} alt={duplicatePreview
+            ? "Validation camera images with duplicate marker IDs highlighted in red"
+            : "Calibration reprojection on the reference camera"} onError={() => setPreviewMissing(true)} />
         </button> : <div className="validation-preview"><p>{running ? "Waiting for validation…" : "Run calibration or quick validation to check the result."}</p></div>}
         {status?.result && !status.running && !(demoMode && previewMissing) && <p className={status.result.success ? "settings-success" : "settings-error"} role="status">
           {status.result.success ? (demoMode ? "Saved calibration preview · UI demo" : "Calibration validation passed.") : status.result.error}

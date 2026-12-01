@@ -64,6 +64,12 @@ function settingsValid(config, calibration = false) {
     throw new Error('Camera settings require unique serial_numbers');
   }
   if (!calibration) return;
+  if (config.calibration_capture_frames !== undefined && (!Number.isInteger(config.calibration_capture_frames) ||
+      config.calibration_capture_frames < 3 || config.calibration_capture_frames > 999))
+    throw new Error('Invalid calibration setting: calibration_capture_frames (expected an integer from 3 to 999)');
+  if (config.calibration_capture_interval_ms !== undefined && (!Number.isFinite(config.calibration_capture_interval_ms) ||
+      config.calibration_capture_interval_ms < 1 || config.calibration_capture_interval_ms > 60000))
+    throw new Error('Invalid calibration setting: calibration_capture_interval_ms (expected 1 to 60000 ms; minimum effective interval is 500 ms)');
   if (ids.length < 2 || ids.some((id) => !/^\d+$/.test(id)) || !ids.includes(config.main_cam_serial)) {
     throw new Error('Calibration requires at least two numeric camera IDs and a configured main_cam_serial');
   }
@@ -150,6 +156,15 @@ export function createWorkflows(options) {
     return target;
   };
   const pointer = join(dataRoot, 'calibration', 'latest.json');
+  async function heatmapFile(directory, serial, declared) {
+    const svg = `cam${serial}.svg`, png = `cam${serial}.png`;
+    if (declared !== undefined && ![svg, png].includes(declared)) throw new Error('Invalid heatmap filename');
+    // A running API may still hold PNG metadata when reports are upgraded.
+    // Resolve the available image on each request and prefer the SVG export.
+    if (await exists(join(directory, svg))) return svg;
+    if (await exists(join(directory, png))) return png;
+    return null;
+  }
   async function loadHeatmaps(directory) {
     directory = within(directory);
     const summary = JSON.parse(await readFile(join(directory, 'summary.json'), 'utf8'));
@@ -163,10 +178,11 @@ export function createWorkflows(options) {
           !Number.isInteger(camera.total_frames) || camera.total_frames < 1 ||
           !Number.isInteger(camera.detected_frames) || camera.detected_frames < 0 || camera.detected_frames > camera.total_frames ||
           !Number.isInteger(camera.corner_observations) || camera.corner_observations < 0 ||
-          [camera.grid_coverage_pct, camera.border_coverage_pct].some((value) => !Number.isFinite(value) || value < 0 || value > 100) ||
-          !await exists(join(directory, `cam${camera.serial}.png`)))
+          [camera.grid_coverage_pct, camera.border_coverage_pct].some((value) => !Number.isFinite(value) || value < 0 || value > 100))
         throw new Error('Invalid heatmap camera or missing image');
-      cameras.push({ serial: camera.serial, totalFrames: camera.total_frames,
+      const file = await heatmapFile(directory, camera.serial, camera.file);
+      if (!file) throw new Error('Missing heatmap image');
+      cameras.push({ serial: camera.serial, file, totalFrames: camera.total_frames,
         detectedFrames: camera.detected_frames, corners: camera.corner_observations,
         coveragePercent: camera.grid_coverage_pct, borderCoveragePercent: camera.border_coverage_pct,
         url: `/local-api/calibration/heatmaps/${camera.serial}?session=${encodeURIComponent(session)}&v=${version}` });
@@ -463,7 +479,11 @@ export function createWorkflows(options) {
         }
         calibration.result = { success: false, error: error.message, resultAvailable: false };
       } finally {
-        if (validationDirectory && await exists(join(validationDirectory, 'back_projeced3d.jpg'))) {
+        if (validationDirectory && await exists(join(validationDirectory, 'duplicate_markers.jpg'))) {
+          previewPath = join(validationDirectory, 'duplicate_markers.jpg');
+          calibration.result.resultAvailable = true;
+          calibration.result.previewKind = 'duplicate-markers';
+        } else if (validationDirectory && await exists(join(validationDirectory, 'back_projeced3d.jpg'))) {
           previewPath = join(validationDirectory, 'back_projeced3d.jpg');
           calibration.result.resultAvailable = true;
           try { calibration.result.report = JSON.parse(await readFile(join(validationDirectory, 'validation.json'), 'utf8')); } catch {}
@@ -543,7 +563,11 @@ export function createWorkflows(options) {
           const camera = heatmaps?.cameras.find((camera) => camera.serial === serial);
           if (!camera || (url.searchParams.has('session') && url.searchParams.get('session') !== heatmaps.session))
             json(response, 404, { error: 'No heatmap is available for this camera/session' });
-          else await serveFile(request, response, join(heatmapsDirectory, `cam${camera.serial}.png`), 'image/png');
+          else {
+            const file = await heatmapFile(heatmapsDirectory, camera.serial, camera.file);
+            await serveFile(request, response, file ? join(heatmapsDirectory, file) : null,
+              file?.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
+          }
         } else if (path === '/local-api/calibration/guide' && request.method === 'GET') {
           await serveFile(request, response, options.guide ?? '/opt/mccs/web/calibration-guide.gif', 'image/gif');
         } else json(response, 404, { error: 'Unknown recording/calibration endpoint' });

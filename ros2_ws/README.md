@@ -79,9 +79,11 @@ while preview-process management remains internal to the server. The client wait
 up to 10 seconds for discovery and another 10 seconds for the response, reports
 `success` and `message`, and fails on rejection or timeout. Concurrent calls are
 rejected with HTTP 409. `/local-api/camera-stream/status` includes preview health
-(`streaming`), service name (`service`), request state (`busy`), and incremental
+(`streaming`), service name (`service`), ROS service availability (`serviceAvailable`), request state (`busy`), and incremental
 stdout/stderr logs. All tab terminals include those logs. Buttons use actual
-image liveness: any online camera disables Start; zero online cameras disables Stop.
+image liveness for the Start/Stop label. A separate ROS SetBool discovery watcher
+controls button availability, so zero online cameras still allows Start when
+the service is present. Pending requests ignore repeated clicks.
 
 ## Streamer tab and statistics
 
@@ -198,8 +200,9 @@ executable and its encoder/frame-rate settings have been removed.
    resolutions, matches header timestamps, and writes synchronized lossless PNG
    sets directly from the topic messages. No video is recorded or unpacked, and
    the executable has no FFmpeg/video-encoder dependency. Defaults are 30 sets at
-   500 ms spacing (about 15 seconds), controlled by `CALIBRATION_CAPTURE_FRAMES`
-   and `CALIBRATION_CAPTURE_INTERVAL_MS`. Use 3–999 sets.
+   500 ms spacing (about 15 seconds), controlled by `calibration_capture_frames`
+   and `calibration_capture_interval_ms` in `cfg/CameraCalibrationSettings.json`.
+   Use 3–999 sets.
 3. The original native `Multi_Camera_Calibration` runs on those images and a copy
    of the settings. No code in the `multi-camera-calib` submodule is modified.
 4. Keep the board visible for live validation. `check_calibration.py` receives a
@@ -236,11 +239,39 @@ For standalone capture, in a container shell with the ROS environment sourced:
 
 Omit the output argument to use `CALIBRATION_OUTPUT_DIR`, or a unique new directory
 under `${CALIBRATION_DATA}/calibration/` if it is unset. The capture count/interval
-use `CALIBRATION_CAPTURE_FRAMES` and `CALIBRATION_CAPTURE_INTERVAL_MS`. The older backend `record.sh`
+use `calibration_capture_frames` and `calibration_capture_interval_ms` in the
+calibration settings JSON. The older backend `record.sh`
 and `calibrate.sh` entry points now invoke ROS PNG capture and solve directly from
 its `images` directory as well. They accept an explicit capture directory or use
 `CALIBRATION_OUTPUT_DIR` (default `${CALIBRATION_DATA}/calib_images`). Use a new
 directory on every capture; no stored images or videos are deleted automatically.
+
+Calibration capture samples synchronized sets at least **500 ms apart** rather
+than saving every incoming topic message. `calibration_capture_interval_ms`
+defaults to 500; smaller positive values are raised to 500, and larger intervals
+are honored. The recorder compares every camera's timestamp with its last saved
+frame and also enforces the elapsed-time interval, so irregular arrivals or fast
+bag replay cannot produce a burst of closely spaced captures. With the default
+30 sets, the first-to-last capture span is at least 14.5 seconds.
+`session.json` records the effective `capture_interval_ns`; each row of
+`frame_timestamps.jsonl` includes `capture_elapsed_ns` and the source timestamps
+for auditing the spacing. A one-shot Record frame does not wait for this interval.
+
+Configure both capture settings in `cfg/CameraCalibrationSettings.json`:
+
+```json
+"calibration_capture_frames": 30,
+"calibration_capture_interval_ms": 500
+```
+
+The interval is in milliseconds (500 = 0.5 seconds; up to 60000), and the frame
+count must be an integer from 3 to 999. Every run reads these settings afresh and
+retains them in its settings snapshot and capture manifest. No restart is needed
+for subsequent frame-count or interval edits. For old JSON files that omit the
+fields, the recorder still accepts `CALIBRATION_CAPTURE_FRAMES` and
+`CALIBRATION_CAPTURE_INTERVAL_MS` as fallbacks, then uses defaults of 30 and 500.
+JSON values always take precedence; Compose no longer configures these through
+the environment.
 
 Calibration results are stored directly in
 `data/calibration/<timestamp>/Calibration<width>x<height>.json`, alongside
@@ -407,7 +438,10 @@ docker compose up -d
 
 Every full calibration computes ChArUco corner coverage after synchronized PNG
 capture and before solving. Images and a machine-readable summary are saved in
-`data/calibration/<timestamp>/heatmaps/` as `cam<SERIAL>.png` and `summary.json`.
+`data/calibration/<timestamp>/heatmaps/` as `cam<SERIAL>.svg` and `summary.json`.
+SVG cells, labels, and legend are vectors. Text uses `Inter, system-ui, sans-serif`,
+matching the UI font stack and staying sharp when enlarged. Existing PNG reports
+remain readable by the API.
 `summary.json` contains the per-camera image filenames, detected-frame and corner
 counts, grid counts, and coverage percentages. The API reads it to discover the
 images and populate thumbnail statistics without repeating corner detection.
@@ -446,7 +480,12 @@ border, plus an empty camera view:
 
 ```sh
 python3 ros2_ws/src/ros2_multicam_interface/test/test_calibration_heatmaps.py
+python3 ros2_ws/src/ros2_multicam_interface/test/test_validation_detection.py
 ```
+
+The validation detection test checks repeated marker IDs using real synthetic
+boards, previews containing only affected camera images with duplicates boxed
+in red and no text overlays, and normal board detection and missing-board errors.
 
 ### Streamer and workflow tests
 
@@ -481,7 +520,8 @@ docker run --rm --network none -e ROS_DOMAIN_ID=133 \
 frontend assets at `MCCS_TEST_DIST` (default `/app-dist`), with a writable
 `/artifacts` directory. It serves the GUI with synthetic APIs and checks every tab's
 controls, state changes, service output, pending requests across navigation,
-rejection, monitoring recovery, and mobile layout.
+rejection, monitoring recovery, mobile layout, and 3D rotation with mouse and
+touch input, including touch release and cancellation.
 
 `frontend/tests/browser-smoke.mjs` runs with Playwright 1.56.1 and Google Chrome
 installed (the default browser channel is `chrome`) in a separate test environment. It checks real video decoding,

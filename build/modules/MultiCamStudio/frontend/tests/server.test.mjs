@@ -53,7 +53,9 @@ const args = process.argv.slice(2);
 console.log('camera service args: ' + JSON.stringify(args));
 console.log('Response: {"success":true,"message":"Camera acquisition changed"}');
 `);
+  let serviceAvailable = true;
   const app = await startMccs({ port: 0, streamerPort, executable, config, dist: directory, host: '127.0.0.1',
+    cameraServiceAvailability: async () => serviceAvailable,
     python: process.execPath, cameraControlScript, cameraService: '/test/cameras' });
   context.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -84,6 +86,7 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   const controlStatus = await get('/local-api/camera-stream/status');
   assert.equal(controlStatus.service, '/test/cameras');
   assert.equal(controlStatus.busy, false);
+  assert.equal(controlStatus.serviceAvailable, true);
   const calls = controlStatus.logs.filter((entry) => entry.message.includes('camera service args:'));
   assert.equal(calls.length, 2);
   assert.match(calls[0].message, /"--service","\/test\/cameras","--running","false"/);
@@ -92,10 +95,13 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   await get('/api/fixture/offline');
   for (const action of ['start', 'stop']) {
     const offline = await post(`/local-api/camera-stream/${action}`);
-    assert.equal(offline.status, 503);
-    assert.match((await offline.json()).error, /offline/);
+    assert.equal(offline.status, 200, 'Control must work while image topics are stopped');
   }
-  assert.equal((await get('/local-api/camera-stream/status')).logs.filter((entry) => entry.message.includes('camera service args:')).length, 2);
+  assert.equal((await get('/local-api/camera-stream/status')).logs.filter((entry) => entry.message.includes('camera service args:')).length, 4);
+  serviceAvailable = false;
+  assert.equal((await get('/local-api/camera-stream/status')).serviceAvailable, false);
+  assert.equal((await post('/local-api/camera-stream/start')).status, 503);
+  serviceAvailable = true;
   await get('/api/fixture/online');
   await writeFile(cameraControlScript, "console.error('Camera driver unavailable'); process.exit(1);");
   const rejected = await post('/local-api/camera-stream/start');
@@ -106,7 +112,8 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   assert.equal((await get('/healthz')).streaming, false);
   assert.match(await (await fetch(base)).text(), /MCCS GUI/);
   assert.equal((await fetch(base + '/api/cameras')).status, 503);
-  assert.equal((await post('/local-api/camera-stream/start')).status, 503);
+  await writeFile(cameraControlScript, "console.log('Response: success=true');");
+  assert.equal((await post('/local-api/camera-stream/start')).status, 200, 'Control does not depend on the preview process');
   await app.start();
   assert.equal((await get('/healthz')).streaming, true);
   await fetch(base + '/api/crash');

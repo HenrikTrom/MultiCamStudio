@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree as ET
 import cv2
 import numpy as np
 
@@ -55,8 +56,16 @@ class HeatmapTests(unittest.TestCase):
             for camera in report['cameras']:
                 counts = np.array(camera['grid_counts'])
                 self.assertLessEqual(int(counts.max()), camera['total_frames'])
-                plot = cv2.imread(str(session / 'heatmaps' / camera['file']))
-                self.assertEqual(plot.shape, (640, 640, 3))  # 480 image + 160 labels
+                self.assertTrue(camera['file'].endswith('.svg'))
+                plot = ET.parse(session / 'heatmaps' / camera['file']).getroot()
+                ns = {'svg': 'http://www.w3.org/2000/svg'}
+                self.assertEqual(plot.tag, '{http://www.w3.org/2000/svg}svg')
+                self.assertEqual(plot.attrib['viewBox'], '0 0 640 640')  # image + labels
+                self.assertEqual(plot.attrib['font-family'], 'Inter, system-ui, sans-serif')
+                self.assertEqual(len(plot.findall('.//svg:image', ns)), 0, 'Heatmaps must contain vector artwork')
+                self.assertEqual(len(plot.findall(".//svg:g[@id='heatmap-grid']/svg:rect", ns)), counts.size)
+                labels = {element.text for element in plot.findall('.//svg:text', ns)}
+                self.assertTrue({'Inner', 'Outer'}.issubset(labels))
             self.assertEqual(json.loads((session / 'heatmaps' / 'summary.json').read_text()), report)
             cv2.imwrite(str(images / 'cam101-0001.png'), np.zeros((482, 640), np.uint8))
             with self.assertRaisesRegex(ValueError, 'Mixed calibration image resolutions'):

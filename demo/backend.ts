@@ -17,7 +17,7 @@ let savedCalibration: Promise<unknown> | undefined;
 let savedHeatmaps: Promise<unknown> | undefined;
 
 function heatmaps() {
-  return savedHeatmaps ??= fetch(asset(config.heatmaps)).then(async (response) => {
+  return savedHeatmaps ??= fetch(asset(config.heatmaps), { cache: "no-store" }).then(async (response) => {
     if (!response.ok) return null;
     const summary = await response.json();
     if (!Array.isArray(summary.cameras) || !summary.cameras.length) return null;
@@ -69,7 +69,7 @@ export const demoFetch: typeof fetch = async (input, init) => {
       stream_fps: running ? config.fps : 0, publisher_count: running ? 1 : 0, error: "", image_error: "",
     })) });
     case "/local-api/camera-stream/status": return json({
-      streaming: running, busy: false, service: "Prerecorded demo", rosDomainId: config.rosDomainId, logs,
+      streaming: running, busy: false, serviceAvailable: true, service: "Prerecorded demo", rosDomainId: config.rosDomainId, logs,
     });
     case "/local-api/config": return json({
       calibration: { serial_numbers: config.cameras.map((camera) => camera.serial) },

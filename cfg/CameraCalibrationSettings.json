@@ -1,6 +1,8 @@
 {
   "pattern_size_first": 11,
   "pattern_size_second": 7,
+  "calibration_capture_frames": 30,
+  "calibration_capture_interval_ms": 500,
   "charuco_params_border_size": 1,
   "charuco_params_dict": 0,
   "charuco_params_marker_border_pixel": 1,

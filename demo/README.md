@@ -24,7 +24,7 @@ demo/data/
   back_projected.jpg
   example_calibration.json
   heatmaps/
-    cam<SERIAL>.png
+    cam<SERIAL>.svg
     summary.json
 ```
 
@@ -59,7 +59,9 @@ serial numbers and video metadata in `config.json` to your assets.
 The demo includes the five corner coverage heatmaps from recording
 `2026-11-30-09-49-57`. `config.json` points to their `summary.json`, which supplies
 the recorded session, camera filenames, frame counts, and coverage statistics.
-The images label Inner and Outer areas and open at full size when clicked.
+The SVG images use the UI font stack (`Inter, system-ui, sans-serif`), label
+Inner and Outer areas, and stay sharp when enlarged. Cells, text, and the color
+legend are vector elements, with no embedded bitmap.
 To update the showcase, copy a recording's complete `heatmaps/` folder to
 `demo/data/heatmaps/` and rebuild.
 

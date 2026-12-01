@@ -6,6 +6,7 @@ Triangulation undistorts detections; reprojection uses each camera's full pose
 and distortion, including when the reference camera pose is not identity.
 """
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -41,21 +42,65 @@ def load_calibration(path, serials):
     return cameras, document
 
 
+def save_duplicate_preview(views, duplicates, output):
+    """Show affected cameras, with every occurrence of a repeated marker ID boxed."""
+    tiles = []
+    for sn, image, markers, marker_ids in views:
+        repeated = duplicates.get(sn)
+        if not repeated:
+            continue
+        annotated = image.copy()
+        if marker_ids is not None:
+            for points, marker_id in zip(markers, marker_ids.flatten()):
+                if int(marker_id) not in repeated:
+                    continue
+                points = points.reshape(-1, 2)
+                low = np.floor(points.min(axis=0)).astype(int) - 8
+                high = np.ceil(points.max(axis=0)).astype(int) + 8
+                cv2.rectangle(annotated, tuple(low), tuple(high), (0, 0, 255), 3)
+        tiles.append(annotated)
+    columns = min(3, math.ceil(math.sqrt(len(tiles))))
+    tiles.extend([np.zeros_like(tiles[0]) for _ in range((-len(tiles)) % columns)])
+    preview = np.vstack([np.hstack(tiles[index:index + columns]) for index in range(0, len(tiles), columns)])
+    if not cv2.imwrite(str(output / "duplicate_markers.jpg"), preview):
+        raise OSError("Could not save duplicate marker preview")
+    (output / "duplicate_markers.json").write_text(json.dumps({"cameras": [
+        {"serial": sn, "marker_ids": ids} for sn, ids in duplicates.items()
+    ]}, indent=2) + "\n")
+
+
 def detect_patterns(images, settings, output):
     detector = create_detector(settings)
     detected = {}
+    duplicates, views, missing = {}, [], []
     for sn, image in images.items():
         corners, ids, markers, marker_ids = detector.detectBoard(image)
-        if ids is None or corners is None or len(ids) < 4:
-            raise ValueError(f"Not enough ChArUco corners in camera {sn}; make the calibration board visible")
-        detected[sn] = {int(index): point for index, point in zip(ids.flatten(), corners.reshape(-1, 2))}
+        count = len(ids) if ids is not None and corners is not None else 0
+        repeated = sorted(index for index, occurrences in Counter(
+            marker_ids.flatten().tolist() if marker_ids is not None else []).items() if occurrences > 1)
+        if repeated:
+            duplicates[sn] = repeated
+        views.append((sn, image, markers, marker_ids))
+        if count < 4:
+            missing.append(sn)
+        else:
+            detected[sn] = {int(index): point for index, point in zip(ids.flatten(), corners.reshape(-1, 2))}
         annotated = image.copy()
-        cv2.aruco.drawDetectedCornersCharuco(annotated, corners, ids)
+        if count:
+            cv2.aruco.drawDetectedCornersCharuco(annotated, corners, ids)
         if marker_ids is not None:
             cv2.aruco.drawDetectedMarkers(annotated, markers, marker_ids)
         if not cv2.imwrite(str(output / f"{sn}_detected.png"), annotated):
             raise OSError("Could not write validation detection image")
-        print(f"Camera {sn}: {len(ids)} ChArUco corners", flush=True)
+        print(f"Camera {sn}: {count} ChArUco corners", flush=True)
+    if duplicates:
+        save_duplicate_preview(views, duplicates, output)
+        details = "; ".join(f"camera {sn}: IDs {', '.join(map(str, ids))}" for sn, ids in duplicates.items())
+        raise ValueError(f"Duplicate ArUco marker IDs detected ({details}). "
+                         "Cover or move extra markers outside the calibration board; "
+                         "see the red boxes in the validation preview.")
+    if missing:
+        raise ValueError(f"Not enough ChArUco corners in camera {', '.join(missing)}; make the calibration board visible")
     common = sorted(set.intersection(*(set(points) for points in detected.values())))
     if len(common) < 4:
         raise ValueError("At least four common ChArUco corners must be visible in all cameras")

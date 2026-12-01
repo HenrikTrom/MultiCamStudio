@@ -138,9 +138,29 @@ try {
   await heatmaps.waitFor();
   assert.equal(await heatmaps.locator('.calibration-heatmap').count(), config.cameras.length);
   await page.waitForFunction(() => [...document.querySelectorAll('.calibration-heatmap img')].every((image) => image.naturalWidth > 0));
+  assert.ok(await heatmaps.locator('img').evaluateAll((images) => images.every((image) => new URL(image.src).pathname.endsWith('.svg'))));
+  const svgPreview = await browser.newPage();
+  // A standalone SVG tab requests Chrome's default favicon at the origin root.
+  // Keep this browser-generated request separate from application URL checks.
+  await svgPreview.route('**/favicon.ico', (route) => route.fulfill({ status: 204 }));
+  await svgPreview.goto(new URL(await heatmaps.locator('img').first().getAttribute('src'), page.url()).href);
+  assert.equal(await svgPreview.evaluate(() => document.contentType), 'image/svg+xml');
+  assert.match(await svgPreview.locator('svg text').first().evaluate((element) => getComputedStyle(element).fontFamily), /Inter.*system-ui/);
+  assert.equal(await svgPreview.locator('svg image').count(), 0, 'Heatmap is vector artwork');
+  await svgPreview.getByText('Inner', { exact: true }).waitFor();
+  await svgPreview.getByText('Outer', { exact: true }).waitFor();
+  assert.ok(await svgPreview.evaluate(() => {
+    const bounds = document.documentElement.viewBox.baseVal;
+    return [...document.querySelectorAll('svg text')].every((element) => {
+      const box = element.getBBox();
+      return box.x >= 0 && box.y >= 0 && box.x + box.width <= bounds.width && box.y + box.height <= bounds.height;
+    });
+  }), 'SVG labels fit inside the image');
+  await svgPreview.close();
   assert.match(await heatmaps.innerText(), /Inner: central image area\. Outer: the 10% border band/);
   await heatmaps.getByRole('button', { name: `Enlarge corner coverage for camera ${serials[0]}` }).click();
   await page.getByRole('button', { name: `Close corner coverage for camera ${serials[0]}` }).waitFor();
+  await page.screenshot({ path: '/artifacts/demo-heatmap-svg.png' });
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: `Close corner coverage for camera ${serials[0]}` }).waitFor({ state: 'hidden' });
   await page.screenshot({ path: '/artifacts/demo-calibration-heatmaps.png', fullPage: true });
@@ -164,7 +184,8 @@ try {
   await page.getByText('Prerecorded demo configuration. Recording and calibration are disabled.').waitFor();
   assert.deepEqual(errors, []);
   assert.ok(requests.every((request) => ['GET', 'HEAD'].includes(request.method)));
-  assert.ok(requests.every((request) => request.path.startsWith(prefix)), 'Every network URL respects the project subpath');
+  assert.ok(requests.every((request) => request.path.startsWith(prefix)),
+    `Every network URL respects the project subpath: ${JSON.stringify(requests.filter((request) => !request.path.startsWith(prefix)))}`);
   assert.ok(!requests.some((request) => /\/(local-api|api)\//.test(request.path)), 'No backend API calls reach the network');
   console.log(`PASS: static demo under project subpath; five H.264 videos loop in sync (max drift ${playback.maxDrift.toFixed(3)}s); start/stop; disabled actions; board image; 3D viewer; themes; missing assets; no backend requests`);
 } finally {

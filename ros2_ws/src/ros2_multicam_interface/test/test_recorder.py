@@ -15,11 +15,13 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 
 BIN = Path('/opt/mccs/ros2/lib/ros2_multicam_interface')
+EXECUTABLE = Path(os.environ.get('ROS_CALIBRATION_RECORDER_EXECUTABLE', str(BIN / 'calibration_tab_ros2_image_recorder')))
 IDS = ['101', '202', '303']
 
 
 def run_case(root, name, *, calibration=True, mismatch=False, zero=False, unsynchronized=False,
-             manual_stop=False, stall=False, odd=False):
+             manual_stop=False, stall=False, odd=False, interval_ms=10, source_period_ns=40_000_000,
+             frame_count=3, use_json=True):
     prefix = f'/mccs_record_test_{os.getpid()}/{name}/camera_'
     node = rclpy.create_node('mccs_record_test_' + name)
     publishers = [node.create_publisher(Image, prefix + sn, qos_profile_sensor_data) for sn in IDS]
@@ -42,7 +44,7 @@ def run_case(root, name, *, calibration=True, mismatch=False, zero=False, unsync
                 message.height = 121 if odd else 120
                 message.step = message.width * 3 + 16
                 message.encoding = 'rgb8'
-                timestamp = 0 if zero else epoch + sequence * 40_000_000 + index * (10_000_000 if unsynchronized else 1_000_000)
+                timestamp = 0 if zero else epoch + sequence * source_period_ns + index * (10_000_000 if unsynchronized else 1_000_000)
                 message.header.stamp.sec, message.header.stamp.nanosec = divmod(timestamp, 1_000_000_000)
                 padded = np.zeros((message.height, message.step), dtype=np.uint8)
                 padded[:, :message.width * 3] = pixels(message.width, message.height, index, sequence).reshape(message.height, message.width * 3)
@@ -51,12 +53,18 @@ def run_case(root, name, *, calibration=True, mismatch=False, zero=False, unsync
             sequence += 1
             stop.wait(0.04)
     config = root / (name + '.json')
-    config.write_text(json.dumps({'serial_numbers': IDS, 'main_cam_serial': IDS[0]}))
+    target = 100 if manual_stop or stall else frame_count
+    settings = {'serial_numbers': IDS, 'main_cam_serial': IDS[0]}
+    if use_json:
+        settings.update(calibration_capture_frames=target, calibration_capture_interval_ms=interval_ms)
+    config.write_text(json.dumps(settings))
     output = root / name
     environment = {**os.environ, 'ROS_IMAGE_TOPIC_TEMPLATE': prefix + '{serial}',
-        'CALIBRATION_CAPTURE_FRAMES': '100' if manual_stop or stall else '3', 'CALIBRATION_CAPTURE_INTERVAL_MS': '10',
+        # Conflicting environment values must not override the JSON file.
+        'CALIBRATION_CAPTURE_FRAMES': '999' if use_json else str(target),
+        'CALIBRATION_CAPTURE_INTERVAL_MS': '60000' if use_json else str(interval_ms),
         'RECORD_SYNC_TOLERANCE_MS': '3', 'RECORD_START_TIMEOUT_SEC': '2', 'RECORD_STALL_TIMEOUT_SEC': '1'}
-    executable = BIN / 'calibration_tab_ros2_image_recorder'
+    executable = EXECUTABLE
     thread = threading.Thread(target=publish)
     log_path = root / (name + '.log')
     with log_path.open('w') as log:
@@ -91,19 +99,26 @@ def run_case(root, name, *, calibration=True, mismatch=False, zero=False, unsync
     assert len(rows) == manifest['frames'] and len(rows) > 0
     assert all(row['skew_ns'] == 2_000_000 for row in rows)
     assert all(row['source_timestamps_ns'][2] - row['source_timestamps_ns'][0] == 2_000_000 for row in rows)
-    assert all((row['source_timestamps_ns'][0] - epoch) // 40_000_000 % 4 != 0 for row in rows)
+    assert all((row['source_timestamps_ns'][0] - epoch) // source_period_ns % 4 != 0 for row in rows)
     assert len({row['source_timestamps_ns'][0] for row in rows}) == len(rows)
     assert manifest['capture_format'] == 'png' and manifest['calibration_capture'] == calibration
+    assert manifest['target_frames'] == (target if calibration else 1)
+    assert manifest['capture_interval_ns'] == (max(500, interval_ms) * 1_000_000 if calibration else 0)
+    if calibration:
+        for previous, current in zip(rows, rows[1:]):
+            assert current['capture_elapsed_ns'] - previous['capture_elapsed_ns'] >= manifest['capture_interval_ns']
+            for old, new in zip(previous['source_timestamps_ns'], current['source_timestamps_ns']):
+                assert new - old >= manifest['capture_interval_ns'], (previous, current)
     assert not list(output.rglob('*.mp4')) and not list(output.rglob('*.tmp.png'))
     images = output / 'images' if calibration else output
     assert Path(manifest['image_directory']) == images
     assert len(list(images.glob('*.png'))) == len(rows) * len(IDS)
-    if not manual_stop and not stall: assert len(rows) == (3 if calibration else 1)
+    if not manual_stop and not stall: assert len(rows) == (frame_count if calibration else 1)
     for camera, sn in enumerate(IDS):
         for index, row in enumerate(rows, 1):
             name = f'cam{sn}-{index:04d}.png' if calibration else f'cam{sn}.png'
             image = cv2.imread(str(images / name))
-            sequence = (row['source_timestamps_ns'][camera] - epoch - camera * 1_000_000) // 40_000_000
+            sequence = (row['source_timestamps_ns'][camera] - epoch - camera * 1_000_000) // source_period_ns
             expected = pixels(manifest['width'], manifest['height'], camera, sequence)[:, :, ::-1]
             assert image is not None and np.array_equal(image, expected), (sn, index)
 
@@ -114,6 +129,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix='mccs-recorder-') as temporary:
             root = Path(temporary)
             for name, options in [('capture', {}), ('capture_odd', {'odd': True}),
+                    ('capture_minimum', {'interval_ms': 500}), ('capture_slower', {'interval_ms': 700}),
+                    ('capture_custom_count', {'frame_count': 5, 'interval_ms': 600}),
+                    ('capture_legacy', {'use_json': False, 'interval_ms': 500}),
+                    ('capture_replay', {'source_period_ns': 400_000_000}),
                     ('resolution', {'mismatch': True}), ('zero', {'zero': True}),
                     ('skew', {'unsynchronized': True}), ('stop', {'manual_stop': True}),
                     ('stall', {'stall': True}), ('frame', {'calibration': False}),
@@ -122,11 +141,24 @@ def main():
                 print('PASS:', name, flush=True)
             capture = root / 'capture'
             original = {path: path.read_bytes() for path in capture.rglob('*') if path.is_file()}
-            repeated = subprocess.run([str(BIN / 'calibration_tab_ros2_image_recorder'),
+            repeated = subprocess.run([str(EXECUTABLE),
                                        str(root / 'capture.json'), str(capture)], capture_output=True, timeout=10)
             assert repeated.returncode != 0
             assert all(path.read_bytes() == content for path, content in original.items())
             print('PASS: existing PNG capture is never overwritten', flush=True)
+            for key, values in [('calibration_capture_frames', [2, 1.5, '5', 1000]),
+                                ('calibration_capture_interval_ms', [0, None, '500', 60001])]:
+                for index, value in enumerate(values):
+                    settings = {'serial_numbers': IDS, 'calibration_capture_frames': 3,
+                                'calibration_capture_interval_ms': 500, key: value}
+                    config = root / 'invalid.json'
+                    config.write_text(json.dumps(settings))
+                    output = root / f'invalid-{key}-{index}'
+                    result = subprocess.run([str(EXECUTABLE), str(config), str(output)],
+                                            capture_output=True, text=True, timeout=10)
+                    assert result.returncode != 0 and key in result.stdout, result.stdout
+                    assert not output.exists()
+            print('PASS: invalid JSON capture settings fail before recording', flush=True)
     finally:
         rclpy.shutdown()
 

@@ -45,6 +45,20 @@ double setting(const char* key, double fallback, double low, double high) {
   if (!std::isfinite(value) || value < low || value > high) throw std::runtime_error(std::string("Invalid ") + key);
   return value;
 }
+double capture_setting(const Json& config, const char* key, const char* legacy_env,
+                       double fallback, double low, double high, bool whole = false) {
+  double value;
+  if (config.contains(key)) {
+    if (!config.at(key).is_number()) throw std::runtime_error(std::string("Invalid ") + key + ": expected a number");
+    value = config.at(key).get<double>();
+  } else {
+    // Old settings files may still use the previous environment variables.
+    value = setting(legacy_env, fallback, low, high);
+  }
+  if (!std::isfinite(value) || value < low || value > high || (whole && std::floor(value) != value))
+    throw std::runtime_error(std::string("Invalid ") + key);
+  return value;
+}
 void event(const Json& data) { std::cout << data.dump() << std::endl; }
 std::int64_t stamp(const Image& image) {
   return std::int64_t(image.header.stamp.sec) * 1000000000LL + image.header.stamp.nanosec;
@@ -65,8 +79,13 @@ class Recorder : public rclcpp::Node {
     tolerance_ns_ = static_cast<std::int64_t>(setting("RECORD_SYNC_TOLERANCE_MS", 5, 0, 100) * 1e6);
     start_timeout_ = setting("RECORD_START_TIMEOUT_SEC", 15, 1, 120);
     stall_timeout_ = setting("RECORD_STALL_TIMEOUT_SEC", 5, 1, 120);
-    max_frames_ = calibration_ ? static_cast<std::uint64_t>(setting("CALIBRATION_CAPTURE_FRAMES", 30, 1, 999)) : 1;
-    period_ns_ = calibration_ ? setting("CALIBRATION_CAPTURE_INTERVAL_MS", 500, 1, 60000) * 1e6 : 1;
+    max_frames_ = calibration_ ? static_cast<std::uint64_t>(capture_setting(config_, "calibration_capture_frames",
+        "CALIBRATION_CAPTURE_FRAMES", 30, 3, 999, true)) : 1;
+    const auto requested_period = calibration_ ? capture_setting(config_, "calibration_capture_interval_ms",
+        "CALIBRATION_CAPTURE_INTERVAL_MS", 500, 1, 60000) : 0;
+    period_ns_ = calibration_ ? static_cast<std::int64_t>(std::max(500.0, requested_period) * 1e6) : 0;
+    if (calibration_ && requested_period < 500)
+      std::cerr << "calibration_capture_interval_ms raised to the 500 ms minimum\n";
     const auto topic_template = env("ROS_IMAGE_TOPIC_TEMPLATE", "/grasshopper/camera_{serial}/image_raw");
     const auto position = topic_template.find("{serial}");
     if (position == std::string::npos || topic_template.find("{serial}", position + 8) != std::string::npos)
@@ -89,6 +108,7 @@ class Recorder : public rclcpp::Node {
       {"frames", frames}, {"target_frames", max_frames_}, {"max_skew_ns", max_skew_ns_.load()}, {"sync_tolerance_ns", tolerance_ns_}, {"dropped_frames", dropped_},
       {"calibration_capture", calibration_}, {"timestamp_clock", "ROS image header"},
       {"capture_format", "png"},
+      {"capture_interval_ns", period_ns_},
       {"image_directory", fs::absolute(calibration_ ? output_ / "images" : output_).string()}};
   }
   int record() {
@@ -99,7 +119,8 @@ class Recorder : public rclcpp::Node {
     std::ofstream timestamps;
     std::unique_ptr<CaptureOutput> destination;
     auto begun = Clock::now(), last_match = begun, last_progress = begun;
-    std::int64_t origin = 0, last_slot = -1;
+    std::vector<std::int64_t> saved_stamps;
+    auto last_saved = begun;
     std::string failure;
     try {
       destination = factory_(output_);
@@ -138,10 +159,16 @@ class Recorder : public rclcpp::Node {
         std::vector<std::int64_t> stamps;
         for (const auto& image : batch) stamps.push_back(stamp(*image));
         const auto high = *std::max_element(stamps.begin(), stamps.end());
-        if (!origin) origin = high;
-        const auto slot = static_cast<std::int64_t>((high - origin) / period_ns_);
-        if (slot <= last_slot) continue;
-        last_slot = slot;
+        if (calibration_ && frames) {
+          // Require an interval after the actual previous set, rather than
+          // accepting the first set in adjacent time slots. Apply it to every
+          // camera timestamp and to elapsed capture time (including bag replay).
+          if (std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_saved).count() < period_ns_) continue;
+          bool too_soon = false;
+          for (std::size_t index = 0; index < stamps.size(); ++index)
+            if (stamps[index] - saved_stamps[index] < period_ns_) too_soon = true;
+          if (too_soon) continue;
+        }
         max_skew_ns_.store(std::max(max_skew_ns_.load(), high - *std::min_element(stamps.begin(), stamps.end())));
         if (!frames) {
           destination->open(ids_);
@@ -150,8 +177,11 @@ class Recorder : public rclcpp::Node {
         }
         destination->write(batch, frames);
         timestamps << Json({{"frame", frames}, {"batch_timestamp_ns", high},
+          {"capture_elapsed_ns", std::chrono::duration_cast<std::chrono::nanoseconds>(now - begun).count()},
           {"source_timestamps_ns", stamps}, {"skew_ns", high - *std::min_element(stamps.begin(), stamps.end())}}).dump() << '\n';
         timestamps.flush();
+        saved_stamps = stamps;
+        last_saved = now;
         ++frames;
         if (frames == 1 || now - last_progress > 1s || (max_frames_ && frames == max_frames_)) {
           auto progress = metadata(frames, "recording"); progress["event"] = "progress";
@@ -216,7 +246,8 @@ class Recorder : public rclcpp::Node {
   std::int64_t tolerance_ns_{5000000};
   std::uint64_t max_frames_{0};
   std::atomic<std::int64_t> max_skew_ns_{0};
-  double period_ns_{0}, start_timeout_{15}, stall_timeout_{5};
+  std::int64_t period_ns_{0};
+  double start_timeout_{15}, stall_timeout_{5};
 };
 } // namespace
 
@@ -227,7 +258,9 @@ int run_recorder(int argc, char** argv, bool calibration, OutputFactory factory)
                  "Synchronization: RECORD_SYNC_TOLERANCE_MS, RECORD_START_TIMEOUT_SEC, RECORD_STALL_TIMEOUT_SEC.\n";
     if (calibration)
       std::cout << "Output: lossless images/cam<serial>-0001.png, frame_timestamps.jsonl, session.json.\n"
-                   "Environment: CALIBRATION_OUTPUT_DIR, CALIBRATION_DATA, CALIBRATION_CAPTURE_FRAMES, CALIBRATION_CAPTURE_INTERVAL_MS.\n";
+                   "Synchronized calibration sets are saved at least 500 ms apart.\n"
+                   "Settings JSON: calibration_capture_frames (30), calibration_capture_interval_ms (500).\n"
+                   "Environment: CALIBRATION_OUTPUT_DIR, CALIBRATION_DATA.\n";
     else std::cout << "Output: one synchronized cam<serial>.png per camera, frame_timestamps.jsonl, session.json.\n";
     return 0;
   }

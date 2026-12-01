@@ -30,14 +30,14 @@
 .theme-dark .camera-service-controls .stream-toggle:hover:not(:disabled) { background: #41484f; }
 .camera-service-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; flex-shrink: 0; }
 .camera-service-controls .header-status { display: flex; }
-.camera-service-controls .service-error { max-width: 320px; text-align: right; }
+.stream-service-status { max-width: 100%; color: #858b86; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.theme-dark .stream-service-status { color: var(--dark-muted); }
 .camera-service-controls .secondary-button:disabled { background: #e7e9eb; color: #8b9095; border-color: #dce0e3; opacity: .65; cursor: default; }
 .theme-dark .camera-service-controls .secondary-button:disabled { background: #25292d; color: #7f858b; border-color: #363c42; }
 @media (max-width: 1000px) {
   .page-header { flex-wrap: wrap; gap: 18px; }
   .camera-service-controls { align-items: flex-start; }
   .camera-service-controls .header-status { border-left: 0; padding-left: 0; }
-  .camera-service-controls .service-error { text-align: left; }
 }
 .status-pulse.offline { background: #9da39e; box-shadow: none; }
 .camera-frame { cursor: zoom-in; }
@@ -301,7 +301,6 @@ button { cursor: pointer; }
 .record-actions .action-error { flex-basis: 100%; }
 @media (max-width: 1000px) { .service-error.action-error { text-align: left; } }
 .camera-service-controls { max-width: 100%; }
-.camera-service-controls .service-error { overflow-wrap: anywhere; }
 .step-strip.counting-down { flex-wrap: wrap; gap: 14px; }
 .calibration-countdown { display: inline-flex; align-items: center; justify-content: center; flex: none; margin-inline: auto; width: 52px; height: 32px; border: 1px solid currentColor; border-radius: 6px; background: rgb(119 39 47 / .14); color: rgb(156 65 73 / .9); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; animation: capture-countdown-pulse 1s ease-in-out infinite; }
 .theme-dark .calibration-countdown { color: rgb(188 98 106 / .9); }

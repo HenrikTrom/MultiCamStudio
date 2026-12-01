@@ -3,7 +3,7 @@
 
 Usage: python3 calibration_heatmaps.py data/calibration/<timestamp>
 Reads settings.json and capture/images/cam<SERIAL>-<FRAME>.png in that session.
-Writes heatmaps/cam<SERIAL>.png and heatmaps/summary.json. Each grid cell counts
+Writes heatmaps/cam<SERIAL>.svg and heatmaps/summary.json. Each grid cell counts
 frames containing at least one detected corner, rather than filling the board's
 bounding box or counting the same cell multiple times in one frame.
 """
@@ -12,9 +12,13 @@ import json
 from pathlib import Path
 import re
 import sys
+from xml.etree import ElementTree as ET
 import cv2
 import numpy as np
 from charuco_detector import create_detector
+
+SVG_NS = "http://www.w3.org/2000/svg"
+ET.register_namespace("", SVG_NS)
 
 
 def corner_cells(points, width, height, columns, rows):
@@ -37,40 +41,62 @@ def coverage(counts):
 
 
 def render(counts, width, height, camera):
-    # Keep labels readable even for small recordings; coordinates still refer
-    # to the original image and the plot keeps its aspect ratio.
-    height = round(height * max(width, 640) / width)
-    width = max(width, 640)
-    # Use a common scale (0 .. all recorded frames) for all cameras in a run.
+    # Use a UI-sized viewBox while keeping the camera's aspect ratio. Vector
+    # cells and text remain sharp at any zoom, including high-resolution views.
+    plot_width = min(1024, max(width, 640))
+    height = round(height * plot_width / width)
+    width = plot_width
+    # Keep cells, labels, and legend as vectors. The font stack matches the UI;
+    # SVG text remains selectable and sharp when the preview is enlarged.
+    svg = ET.Element(f"{{{SVG_NS}}}svg", {"width": str(width), "height": str(height + 160),
+        "viewBox": f"0 0 {width} {height + 160}", "font-family": "Inter, system-ui, sans-serif",
+        "fill": "#e1e8e4", "role": "img", "aria-labelledby": "title description"})
+
+    def add(parent, tag, **attributes):
+        return ET.SubElement(parent, f"{{{SVG_NS}}}{tag}",
+                             {key.replace('_', '-'): str(value) for key, value in attributes.items()})
+
+    def text(label, x, y, size=15, **attributes):
+        add(svg, "text", x=x, y=y, font_size=size, **attributes).text = label
+
+    def color(pixel):
+        return f"#{int(pixel[2]):02x}{int(pixel[1]):02x}{int(pixel[0]):02x}"
+
+    add(svg, "title", id="title").text = f"Camera {camera['serial']} corner coverage"
+    add(svg, "desc", id="description").text = (
+        "Frames with detected ChArUco corners per grid cell. Inner is the central image area; "
+        "Outer is the 10% border band. Brighter cells have observations in more recorded frames.")
+    add(svg, "rect", width=width, height=height + 160, fill="#181d1b")
+    rows, columns = counts.shape
     intensity = np.round(counts * (255 / camera["total_frames"])).astype(np.uint8)
-    field = cv2.resize(cv2.applyColorMap(intensity, cv2.COLORMAP_INFERNO),
-                       (width, height), interpolation=cv2.INTER_NEAREST)
-    # The inset outlines the outer 10% of the image; it is not a pass/fail limit.
-    cv2.rectangle(field, (round(width * 0.1), round(height * 0.1)),
-                  (round(width * 0.9), round(height * 0.9)), (160, 160, 160), 1)
-    for label, x, y in [("Outer", 12, max(22, round(height * 0.06))),
-                        ("Inner", round(width * 0.1) + 10, round(height * 0.1) + 25)]:
-        (label_width, label_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 1)
-        cv2.rectangle(field, (x - 4, y - label_height - 4), (x + label_width + 4, y + baseline + 3), (24, 29, 27), -1)
-        cv2.putText(field, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (235, 240, 238), 1, cv2.LINE_AA)
-    page = np.full((height + 160, width, 3), (24, 29, 27), dtype=np.uint8)
-    page[75:75 + height] = field
-    text = lambda label, x, y, scale=0.5: cv2.putText(
-        page, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (225, 232, 228), 1, cv2.LINE_AA)
-    text(f"Camera {camera['serial']} | Recorded corner coverage", 16, 28, 0.65)
+    colors = cv2.applyColorMap(intensity, cv2.COLORMAP_INFERNO)
+    field = add(svg, "g", id="heatmap-grid", transform="translate(0 75)", shape_rendering="crispEdges")
+    for row in range(rows):
+        for column in range(columns):
+            add(field, "rect", x=f"{column * width / columns:.3f}", y=f"{row * height / rows:.3f}",
+                width=f"{width / columns:.3f}", height=f"{height / rows:.3f}", fill=color(colors[row, column]))
+    add(svg, "rect", x=width * 0.1, y=75 + height * 0.1, width=width * 0.8,
+        height=height * 0.8, fill="none", stroke="#a0a0a0", stroke_width=1)
+    for label, x, y in [("Outer", 12, 75 + max(22, round(height * 0.06))),
+                        ("Inner", round(width * 0.1) + 10, 100 + round(height * 0.1))]:
+        add(svg, "rect", x=x - 5, y=y - 20, width=65, height=28, rx=4, fill="#181d1b")
+        text(label, x, y, 17, font_weight=600)
+    text(f"Camera {camera['serial']} | Recorded corner coverage", 16, 29, 22, font_weight=600)
     text(f"Board detected in {camera['detected_frames']}/{camera['total_frames']} frames | "
          f"{camera['corner_observations']} corner observations", 16, 54)
     if not camera["detected_frames"]:
-        text("No ChArUco corners detected", 16, 75 + height // 2, 0.7)
+        text("No ChArUco corners detected", width / 2, 75 + height / 2, 20, text_anchor="middle")
     text(f"Grid coverage {camera['grid_coverage_pct']:.1f}% | "
-         f"Outer 10% coverage {camera['border_coverage_pct']:.1f}%", 16, height + 100)
-    legend = cv2.applyColorMap(np.arange(256, dtype=np.uint8)[None, :], cv2.COLORMAP_INFERNO)
-    page[height + 113:height + 125, 16:width - 16] = cv2.resize(legend, (width - 32, 12))
-    text("0 frames", 16, height + 146, 0.42)
-    label = f"{camera['total_frames']} frames"
-    text(label, width - 100, height + 146, 0.42)
-    text("Frames with detected corners per grid cell", max(115, width // 2 - 150), height + 146, 0.42)
-    return page
+         f"Outer 10% coverage {camera['border_coverage_pct']:.1f}%", 16, height + 100, 16)
+    gradient = add(add(svg, "defs"), "linearGradient", id="coverage-legend")
+    palette = cv2.applyColorMap(np.arange(256, dtype=np.uint8)[None, :], cv2.COLORMAP_INFERNO)[0]
+    for index in [*range(0, 256, 16), 255]:
+        add(gradient, "stop", offset=f"{index / 255 * 100:.3f}%", stop_color=color(palette[index]))
+    add(svg, "rect", x=16, y=height + 113, width=width - 32, height=12, fill="url(#coverage-legend)")
+    text("0 frames", 16, height + 146, 13)
+    text(f"{camera['total_frames']} frames", width - 16, height + 146, 13, text_anchor="end")
+    text("Frames with detected corners per grid cell", width / 2, height + 146, 13, text_anchor="middle")
+    return ET.tostring(svg, encoding="utf-8", xml_declaration=True).decode("utf-8") + "\n"
 
 
 def generate(session, settings_path=None, columns=32, images_path=None):
@@ -86,7 +112,7 @@ def generate(session, settings_path=None, columns=32, images_path=None):
     images = Path(images_path) if images_path else session / "capture" / "images"
     output = session / "heatmaps"
     output.mkdir(parents=True, exist_ok=True)
-    summary = {"version": 1, "session": session.name, "border_fraction": 0.1,
+    summary = {"version": 2, "image_format": "svg", "session": session.name, "border_fraction": 0.1,
                "metric": "frames_with_corners_per_cell", "cameras": []}
     dimensions = None
     for serial in serials:
@@ -113,13 +139,12 @@ def generate(session, settings_path=None, columns=32, images_path=None):
                 detected_frames += 1
                 observations += len(ids)
                 counts.flat[corner_cells(corners, width, height, columns, rows)] += 1
-        camera = {"serial": serial, "file": f"cam{serial}.png", "total_frames": len(files),
+        camera = {"serial": serial, "file": f"cam{serial}.svg", "total_frames": len(files),
                   "detected_frames": detected_frames, "corner_observations": observations,
                   "width": width, "height": height, "grid_columns": columns, "grid_rows": rows,
                   "grid_counts": counts.tolist(), **coverage(counts)}
-        temporary = output / f"cam{serial}.tmp.png"
-        if not cv2.imwrite(str(temporary), render(counts, width, height, camera)):
-            raise OSError(f"Could not save heatmap for camera {serial}")
+        temporary = output / f"cam{serial}.tmp.svg"
+        temporary.write_text(render(counts, width, height, camera), encoding="utf-8")
         temporary.replace(output / camera["file"])
         summary["cameras"].append(camera)
         print(f"Camera {serial}: {detected_frames}/{len(files)} frames with corners; "

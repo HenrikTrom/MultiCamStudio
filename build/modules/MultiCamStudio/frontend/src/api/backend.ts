@@ -94,7 +94,8 @@ export async function getRecorderConfig() {
 export async function getCameraStreamStatus(after = 0) {
   const response = await apiFetch(`/local-api/camera-stream/status?after=${after}`, { cache: "no-store" });
   if (!response.ok) throw new Error(`Camera stream status returned HTTP ${response.status}`);
-  return response.json() as Promise<{ streaming: boolean; busy: boolean; service: string; rosDomainId: string; logs: ProcessLogLine[] }>;
+  return response.json() as Promise<{ streaming: boolean; busy: boolean; service: string;
+    serviceAvailable: boolean; rosDomainId: string; logs: ProcessLogLine[] }>;
 }
 
 export async function getRecorderStatus(after = 0) {
@@ -233,6 +234,7 @@ export type CalibrationStatus = {
     totalFrames: number; detectedFrames: number; corners: number;
     coveragePercent: number; borderCoveragePercent: number }> } | null;
   result: { success: boolean; error: string; resultAvailable: boolean; finishedAt?: number;
+    previewKind?: "duplicate-markers";
     report?: { mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number } } | null;
   logs: ProcessLogLine[];
 };

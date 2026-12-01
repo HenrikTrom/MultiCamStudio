@@ -39,7 +39,7 @@ export default function SettingsModal({ onClose }: { onClose: () => void }) {
             <dt>Preview limit</dt><dd>{config.ros.previewLimit} Hz per camera</dd>
             <dt>Camera IDs</dt><dd>{config.calibration.serial_numbers.join(", ")}</dd>
           </dl>
-          {demoMode ? <p>Prerecorded demo configuration. Recording and calibration are disabled.</p> : <p>To change camera IDs, edit <code>cfg/CameraCalibrationSettings.json</code>. Change ROS connection settings in <code>.env</code>, then restart the container.</p>}
+          {demoMode ? <p>Prerecorded demo configuration. Recording and calibration are disabled.</p> : <p>To change camera IDs, calibration frame count, or capture interval, edit <code>cfg/CameraCalibrationSettings.json</code>. Frame count and interval changes apply to the next calibration. Change ROS connection settings in <code>.env</code>. Restart the container after changing camera IDs or ROS connections.</p>}
         </>}
       </div>
       <footer><button className="primary-button" onClick={onClose}>Done</button></footer>

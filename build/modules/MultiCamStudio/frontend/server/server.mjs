@@ -108,12 +108,9 @@ export async function startMccs(options = {}) {
     return stopping;
   };
 
-  const requireStreamTopics = async (action) => {
-    let metadata;
-    try { metadata = await cameraMetadata(); }
-    catch { throw Object.assign(new Error(`Cannot ${action} stream: ROS 2 camera monitoring is unavailable`), { statusCode: 503 }); }
-    if (!Array.isArray(metadata?.cameras) || !metadata.cameras.some((camera) => camera.online === true))
-      throw Object.assign(new Error(`Cannot ${action} stream: all ROS 2 camera topics are offline; no images are arriving`), { statusCode: 503 });
+  const requireCameraService = async () => {
+    if (!await cameraControl.available())
+      throw Object.assign(new Error(`Camera control service ${cameraControl.service} is unavailable`), { statusCode: 503 });
   };
 
   const server = createServer(async (request, response) => {
@@ -126,15 +123,16 @@ export async function startMccs(options = {}) {
       if (path === '/local-api/camera-stream/status' && request.method === 'GET') {
         const after = Number(url.searchParams.get('after') || 0);
         return json(response, 200, { streaming: await healthy(), busy: cameraControl.busy,
+          serviceAvailable: await cameraControl.available(),
           service: cameraControl.service, rosDomainId: process.env.ROS_DOMAIN_ID || '0',
           logs: logs.filter((entry) => entry.id > after) });
       }
       if (path === '/local-api/camera-stream/start' && request.method === 'POST') {
-        await requireStreamTopics('start');
+        await requireCameraService();
         return json(response, 200, await cameraControl.change(true));
       }
       if (path === '/local-api/camera-stream/stop' && request.method === 'POST') {
-        await requireStreamTopics('stop');
+        await requireCameraService();
         return json(response, 200, await cameraControl.change(false));
       }
       if (path === '/local-api/config' && request.method === 'GET') {

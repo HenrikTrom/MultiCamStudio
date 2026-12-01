@@ -33,7 +33,7 @@ application build commands at startup.
 
 ## Features
 
-* Full end-to-end multicamera calibration. Click a button, move a board. 
+* Full end-to-end multicamera calibration. Just click a button and move a board.
 * Quick validation of previous calibration.
 * Focus peaking to help focusing manual lenses.
 * Live Multi-Scene Preview. Observe the entire setup from all angles.

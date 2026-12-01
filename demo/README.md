@@ -105,8 +105,15 @@ sync. It also distinguishes missing files, unsupported video, and HTTP errors.
 1. Add the assets, then commit and push the changes.
 2. In the repository's **Settings → Pages → Build and deployment**, select
    **GitHub Actions** as the source.
-3. Run **Deploy UI demo to GitHub Pages** from **Actions**, selecting the branch
-   containing this change. The workflow builds and uploads only `demo/dist`.
+3. Run **Deploy demo and documentation to GitHub Pages** from **Actions**, selecting
+   the branch containing this change. The workflow builds the demo first, builds
+   Sphinx into `demo/dist/docs`, and uploads the combined `demo/dist` artifact.
+
+The demo remains at the project root and documentation is served at `docs/`.
+The demo sidebar and banner link to the documentation, and the documentation
+sidebar links back. Tutorial links open the corresponding demo tab using
+`?tab=camera`, `?tab=calibration`, or `?tab=record`.
+See [documentation maintenance](../docs/README.md) for local builds and image names.
 
 Publication is manual so assets can be added before the first deployment.
 See the [GitHub Pages configuration guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).

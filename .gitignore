@@ -1,6 +1,8 @@
 *.tar
 *.gz
 demo/dist/
+docs/_build/
+.venv-docs/
 __pycache__/
 # Local ROS 2 development products
 ros2_ws/build/

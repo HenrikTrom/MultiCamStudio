@@ -1,6 +1,6 @@
 import { demoMode } from "./api/runtime";
 import { useEffect, useState } from "react";
-import { Aperture, Camera, CircleDot, Moon, Radio, Settings, Sun } from "lucide-react";
+import { Aperture, BookOpen, Camera, CircleDot, Moon, Radio, Settings, Sun } from "lucide-react";
 import RecordPage from "./components/RecordPage";
 import CalibrationPage from "./components/CalibrationPage";
 import { getRecorderStatus } from "./api/backend";
@@ -21,7 +21,10 @@ export default function App() {
 }
 
 function Workspace() {
-  const [activeTab, setActiveTab] = useState<Tab>("camera");
+  const [activeTab, setActiveTab] = useState<Tab>(() => {
+    const tab = demoMode ? new URLSearchParams(window.location.search).get("tab") : null;
+    return tab === "calibration" || tab === "record" ? tab : "camera";
+  });
   const [recording, setRecording] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(() => {
@@ -71,6 +74,10 @@ function Workspace() {
               <span>{label}</span>
             </button>
           ))}
+          {demoMode && <a className="nav-item documentation-link" href="./docs/" aria-label="Documentation">
+            <BookOpen size={18} strokeWidth={1.8} />
+            <span>Documentation</span>
+          </a>}
         </nav>
 
         <button className="settings-button" onClick={() => setSettingsOpen(true)}><Settings size={17} /> Settings</button>
@@ -91,6 +98,7 @@ function Workspace() {
         {demoMode && <div className="demo-banner" role="status" aria-label="Demo mode">
           <strong>Demo mode</strong>
           <span>Prerecorded videos and saved calibration. ROS bag recording, frame capture, and calibration are disabled.</span>
+          <a href="./docs/">Read the documentation</a>
         </div>}
         {activeTab === "camera" && <CameraPage />}
         {activeTab === "record" && <RecordPage recording={recording} onRecordingChange={setRecording} />}

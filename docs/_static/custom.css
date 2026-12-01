@@ -1,0 +1,31 @@
+:root {
+  --font-stack: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.project-links {
+  display: grid;
+  gap: .55rem;
+  padding: .5rem 1.5rem 1rem;
+  font-size: .9rem;
+}
+
+.project-links a {
+  text-decoration: none;
+}
+
+.project-links a:hover {
+  text-decoration: underline;
+}
+
+article img {
+  height: auto;
+  max-width: 100%;
+}
+
+article .figure {
+  margin: 1.5rem 0;
+}
+
+article table {
+  font-size: .95rem;
+}

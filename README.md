@@ -4,6 +4,9 @@ A browser GUI for viewing ROS 2 Jazzy camera images, recording ROS bags and sync
 and calibrating multi-camera setups.
 
 For a static showcase without ROS 2 or Docker, see the [GitHub Pages UI demo](https://henriktrom.github.io/MultiCamStudio/).
+[Documentation](https://henriktrom.github.io/MultiCamStudio/docs/) covers
+installation, ROS camera interfaces, tutorials, and hardware, with links back to
+the demo. See [building the documentation](docs/README.md) to edit or preview it.
 
 ![Overview](/content/output.gif)
 
@@ -11,7 +14,6 @@ For a static showcase without ROS 2 or Docker, see the [GitHub Pages UI demo](ht
 ```sh
 git clone https://github.com/HenrikTrom/MultiCamStudio.git
 cd MultiCamStudio
-git checkout origin/ros2-jazzy
 git submodule update --init --remote --recursive
 ```
 
@@ -89,5 +91,3 @@ stop that development configuration and run `docker compose up -d`.
 See [installation and everyday use](instructions.md) for setup, recording,
 calibration, updates, and troubleshooting. See [technical setup and development](ros2_ws/README.md)
 for data formats, synchronization, Docker stages, APIs, and verification commands.
-The [archived direct-camera instructions](docs/legacy-direct-camera.md) are retained
-for reference.

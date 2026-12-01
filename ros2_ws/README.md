@@ -440,7 +440,43 @@ docker compose -f docker-compose.yaml -f docker-compose.devel.yaml down
 docker compose up -d
 ```
 
+## Publishing the latest camera transforms
+
+Set `PUBLISH_CALIBRATION_TF=true` in `.env` to start `mccs_calibration_tf` with the
+container. It publishes the latest validated camera poses on `/tf`, restarts
+after a successful calibration or quick validation, and stops after a failed
+quick validation. The validation block persists across container restarts until
+a successful calibration or validation clears it. The default is disabled.
+
+Frames are `camera_<serial>_optical_frame`, with `main_cam_serial` as their parent.
+Set `CALIBRATION_TF_TRANSLATION_SCALE` to convert the board's physical unit into
+metres (default `0.001`, for millimetres). `CALIBRATION_TF_FRAME_PREFIX` defaults to
+`camera_`; `CALIBRATION_TF_RATE_HZ` defaults to 10. The full lifecycle, frame
+conventions, and cached-transform behavior are described in the
+[calibration tutorial](../docs/tutorials/calibration.rst).
+
 ## Tests
+
+### Calibration transform publisher
+
+The math tests run without ROS:
+
+```sh
+python3 ros2_ws/src/ros2_multicam_interface/test/test_calibration_tf.py
+```
+
+In a rebuilt development image, run the real publisher/subscriber test:
+
+```sh
+docker run --rm --network none -e ROS_DOMAIN_ID=149 -e MCCS_TEST_ROS_TF=1 \
+  -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
+  mccs-ros2-devel:jazzy /opt/mccs/python/bin/python3 /tests/test_calibration_tf.py
+```
+
+It checks pose direction with a nonidentity reference, metre conversion,
+quaternions at 180 degrees, invalid matrices, persistent validation blocking,
+real `/tf` messages, process replacement, and graceful shutdown. The web tests
+also cover publication after calibration and stop/recovery after validation.
 
 ### Recorded corner coverage heatmaps
 

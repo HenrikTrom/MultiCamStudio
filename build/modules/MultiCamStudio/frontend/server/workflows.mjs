@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { timestampName } from './timestamps.mjs';
+import { createCalibrationTf } from './calibration-tf.mjs';
 import { createReadStream } from 'node:fs';
 import { access, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve, sep, join, basename } from 'node:path';
@@ -120,6 +121,7 @@ export function createWorkflows(options) {
   let endCaptureDelay = null;
   let cancelled = false;
   let latestCalibration = null;
+  let transformsAllowed = true;
   let previewPath = null;
   let heatmapsDirectory = null;
   let heatmaps = null;
@@ -130,6 +132,8 @@ export function createWorkflows(options) {
     if (target.length > 2000) target.splice(0, target.length - 2000);
     console.log(`[${target === recorderLogs ? 'recorder' : 'calibration'}] ${message}`);
   };
+  const transformPublisher = createCalibrationTf({ ...options, config: configPath },
+    (stream, message) => append(calibration.logs, stream, message));
   const readConfig = async () => {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
     settingsValid(config);
@@ -193,6 +197,7 @@ export function createWorkflows(options) {
   const initialized = (async () => {
     try {
       const saved = JSON.parse(await readFile(pointer, 'utf8'));
+      transformsAllowed = saved.tf_allowed !== false;
       if (saved.calibration && within(saved.calibration) && await exists(saved.calibration)) latestCalibration = saved.calibration;
       if (saved.preview && within(saved.preview) && await exists(saved.preview)) previewPath = saved.preview;
       calibration.result = saved.result ?? null;
@@ -231,6 +236,9 @@ export function createWorkflows(options) {
     }
     return null;
   }
+  const transformsInitialized = initialized.then(async () => {
+    if (!closing && transformsAllowed) await transformPublisher.update(await latest());
+  }).catch((error) => append(calibration.logs, 'stderr', 'Could not start ROS TF: ' + error.message));
   function launch(executable, args, environment, logs, onEvent = () => {}) {
     const child = spawn(executable, args, { env: { ...process.env, ...environment },
       detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -370,7 +378,13 @@ export function createWorkflows(options) {
     finally { frameProcess = null; frameStarting = false; if (snapshot) await unlink(snapshot).catch(() => {}); }
   }
   async function persistLatest(result) {
-    await atomicJson(pointer, { calibration: latestCalibration, preview: previewPath, heatmaps: heatmapsDirectory, result });
+    await atomicJson(pointer, { calibration: latestCalibration, preview: previewPath, heatmaps: heatmapsDirectory,
+      result, tf_allowed: transformsAllowed });
+  }
+  async function invalidateTransforms(reason) {
+    transformsAllowed = false;
+    await transformPublisher.update(null);
+    if (transformPublisher.status.enabled) append(calibration.logs, 'stderr', 'ROS TF stopped: ' + reason);
   }
   async function stage(id, executable, args, environment = {}) {
     if (cancelled) throw new Error('Calibration cancelled');
@@ -414,12 +428,22 @@ export function createWorkflows(options) {
     if (!quick && (!Number.isInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > 300))
       throw new Error('Capture delay must be a whole number between 0 and 300 seconds');
     await initialized;
+    await transformsInitialized;
     if (closing) throw new Error('MCCS is shutting down');
     if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
-    const config = await readConfig();
-    settingsValid(config, true);
     const label = quick ? 'run quick validation' : 'run calibration';
-    await requireCameraTopics(config, label);
+    let config;
+    try {
+      config = await readConfig();
+      settingsValid(config, true);
+      await requireCameraTopics(config, label);
+    } catch (error) {
+      if (quick) {
+        await invalidateTransforms(error.message);
+        await persistLatest(calibration.result).catch((reason) => append(calibration.logs, 'stderr', reason.message));
+      }
+      throw error;
+    }
     if (closing) throw new Error('MCCS is shutting down');
     if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
     active = 'calibration'; cancelled = false;
@@ -471,8 +495,10 @@ export function createWorkflows(options) {
         await stage('validate', python, [validator, snapshot, validationDirectory, '--calibration-file', candidate]);
         if (cancelled) throw new Error('Calibration cancelled');
         latestCalibration = candidate;
+        transformsAllowed = true;
         calibration.result = { success: true, error: '', resultAvailable: true };
       } catch (error) {
+        if (quick) await invalidateTransforms(error.message);
         append(calibration.logs, 'stderr', error.message);
         for (const id of ['capture', 'calibrate', 'validate']) {
           if (calibration.stages[id] === 'running') calibration.stages[id] = 'error';
@@ -493,7 +519,10 @@ export function createWorkflows(options) {
           try { await atomicJson(join(calibration.sessionDirectory, 'result.json'), { ...calibration.result, calibration: candidate }); }
           catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration outcome: ' + error.message); }
         }
-        try { await persistLatest(calibration.result); } catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration index: ' + error.message); }
+        try {
+          await persistLatest(calibration.result);
+          if (calibration.result.success && !closing) await transformPublisher.update(latestCalibration);
+        } catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration index: ' + error.message); }
         calibration.captureStartsAt = null;
         calibration.running = false; active = null; pipeline = null;
       }
@@ -515,10 +544,12 @@ export function createWorkflows(options) {
     else createReadStream(path).on('error', () => response.destroy()).pipe(response);
   }
   return {
-    close: async () => { closing = true; await Promise.all([stopRecording(), cancelCalibration(), terminate(frameProcess)]); },
+    close: async () => { closing = true; await Promise.all([
+      transformsInitialized, transformPublisher.close(), stopRecording(), cancelCalibration(), terminate(frameProcess)]); },
     handle: async (request, response, path, url) => {
       if (!path.startsWith('/local-api/recorder/') && !path.startsWith('/local-api/calibration/')) return false;
       await initialized;
+      await transformsInitialized;
       try {
         if (path === '/local-api/recorder/config' && request.method === 'GET') {
           const config = await readConfig();
@@ -547,7 +578,7 @@ export function createWorkflows(options) {
         } else if (path === '/local-api/recorder/frame' && request.method === 'POST') {
           json(response, 200, await recordFrame(request));
         } else if (path === '/local-api/calibration/status' && request.method === 'GET') {
-          json(response, 200, { ...calibration, heatmaps, serverTime: Date.now(),
+          json(response, 200, { ...calibration, heatmaps, transforms: transformPublisher.status, serverTime: Date.now(),
             logs: calibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
         } else if ((path === '/local-api/calibration/run' || path === '/local-api/calibration/validate') && request.method === 'POST') {
           const values = await body(request);

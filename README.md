@@ -42,11 +42,13 @@ application build commands at startup.
 * Helps troubleshooting dublicate marker detections. 
 * Export calibration to clipboard as JSON.
 * Logs past calibration data using timestamps. 
-* ROS2 interface. Can be used as subscriber only.
 * Docker-based implementation.
-* Record synchronized multi-views as PNGs.
+* ROS2 interface. Can be used as subscriber only.
+* Publish latest extrinsic calibration as ROS2 static transformation.
+* Publish latest intrinsic calibration as ROS2 camera info topic.
 * Record ROSBAGs
-* Works in high resolution, high framerate setups.
+* Record synchronized multi-views as PNGs.
+* Works with high resolution, high framerate image topics.
 * Tested and reproduced in various configurations.
 
 |  |  |

@@ -101,3 +101,102 @@ scene, and check possible false detections before retrying.
    Duplicate IDs can indicate extra markers, multiple boards, or false detections.
 
 Continue with :doc:`viewer` to inspect the camera arrangement in 3D.
+
+Publish camera transforms in ROS 2
+----------------------------------
+
+Set the following flag in ``.env`` to start a ROS transform publisher with the
+container:
+
+.. code-block:: ini
+
+   PUBLISH_CALIBRATION_TF=true
+   CALIBRATION_TF_TRANSLATION_SCALE=0.001
+   CALIBRATION_TF_FRAME_PREFIX=camera_
+   CALIBRATION_TF_RATE_HZ=10
+
+Rebuild after installing this feature, then recreate the container after changing
+these settings:
+
+.. code-block:: sh
+
+   docker compose up -d --build --force-recreate
+
+The feature is disabled by default. When enabled, MCCS starts
+``mccs_calibration_tf`` using the latest published calibration. Camera acquisition
+does not have to be running. If no validated calibration is available, no
+transform publisher starts; completing a successful calibration starts it.
+
+Lifecycle and validation
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+After every successful full calibration, MCCS stops the old publisher and
+launches a new node using the newly validated calibration file. A successful
+quick validation also restarts the publisher with the validated result.
+
+If quick validation fails, including a failure to obtain images or a cancelled
+quick validation, MCCS stops the node. It records this block in
+``data/calibration/latest.json``, so restarting the container does not resume
+publishing transforms that failed validation. A subsequent successful full
+calibration or quick validation clears the block and starts a fresh publisher.
+The saved calibration files are retained for inspection.
+
+A failed full calibration does not publish its candidate. An existing publisher
+continues using the previous validated calibration unless quick validation has
+blocked publication. Disabling the flag or stopping the container stops the
+publisher.
+
+Frames, direction, and units
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Transforms are published on ``/tf`` at 10 Hz by default, using the configured
+``ROS_DOMAIN_ID`` and middleware. The main camera's optical frame is the parent;
+each other configured camera has a child optical frame. For example:
+
+.. code-block:: text
+
+   camera_19037266_optical_frame
+     camera_19246521_optical_frame
+     camera_20174578_optical_frame
+
+These are optical coordinates: x points right, y down, and z forward. No
+transform is published from the main camera to itself. The publisher converts the
+saved world-to-camera extrinsics into child-to-main-camera poses, including when
+the main camera's saved pose is not the identity matrix.
+
+ROS translations are in metres. Calibration translations use the same physical
+unit as ``charuco_params_square_size``. Set the scale to **0.001 for millimetres**,
+**0.01 for centimetres**, or **1 for metres**. The default assumes the board
+dimensions were entered in millimetres; check this against your board settings.
+Changing the scale does not modify the calibration JSON.
+
+``CALIBRATION_TF_FRAME_PREFIX`` changes the frame-name prefix and must begin with
+a letter, followed by letters, digits, or underscores. Use distinct frame names
+if another publisher already owns those camera frames.
+``CALIBRATION_TF_RATE_HZ`` accepts rates from 0.1 to 100 Hz.
+
+The node sends regularly timestamped transforms rather than static transforms.
+Stopping it stops new messages; it cannot erase transforms already cached in
+other ROS nodes. Consumers that need validation freshness should request a
+transform at the current time or check its timestamp, rather than accepting an
+arbitrarily old latest value.
+
+Inspect publication
+~~~~~~~~~~~~~~~~~~~
+
+In a ROS 2 shell using the same domain and discovery settings, inspect a message:
+
+.. code-block:: sh
+
+   ros2 topic echo /tf --once
+
+Publisher startup, replacement, and errors appear in the calibration logs and
+``docker compose logs``. The calibration status API also exposes a ``transforms``
+object with the enable flag, running state, calibration path, process ID, and
+last publisher error. A publisher error leaves the web application available.
+
+The installed node can also be started manually with
+``ros2 run ros2_multicam_interface publish_calibration_tf.py``. Without an explicit
+``--calibration-file``, it uses the latest-calibration index and respects its
+failed-validation block. Use ``--help`` for settings-file, unit-scale, frame-prefix,
+and publication-rate arguments.

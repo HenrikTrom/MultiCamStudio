@@ -37,14 +37,14 @@ application build commands at startup.
 * Quick validation of previous calibration.
 * Focus peaking to help focusing manual lenses.
 * Live Multi-Scene Preview. Observe the entire setup from all angles.
-* Web access on mobile platforms supports, setting up setups with manual lenses.
-* Pattern heatmaps. Understand what part of the image is covered during calibration.
-* Handels marker dublicate detections. 
-* Export calibration as JSON to clipboard.
-* Logs calibrations using timestamps. 
-* ROS2 interface. Use as subscriber only.
-* Docker-based implementation. Simplifies setup.
-* Record synchronized multi-view as png.
+* Web access on mobile platforms supports quick adjustment of manual lenses.
+* Pattern heatmaps: Understand what part of the image is covered by the calibration pattern.
+* Helps troubleshooting dublicate marker detections. 
+* Export calibration to clipboard as JSON.
+* Logs past calibration data using timestamps. 
+* ROS2 interface. Can be used as subscriber only.
+* Docker-based implementation.
+* Record synchronized multi-views as PNGs.
 * Record ROSBAGs
 * Works in high resolution, high framerate setups.
 * Tested and reproduced in various configurations.

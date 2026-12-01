@@ -119,7 +119,7 @@ export function CameraControls() {
       <div><strong>{onlineCount} / {cameras.length} topics online</strong>
         <small>ROS 2 domain ID: {rosDomainId ?? "…"}</small>
         <small>{error ? "Camera monitoring unavailable" : busy ? "Camera service request in progress…" :
-          `${cameras.filter((camera) => camera.previewActive).length} previews active · 30 Hz limit`}</small></div>
+          `${cameras.filter((camera) => camera.previewActive).length} previews active`}</small></div>
     </div>
     <div className="stream-controls" aria-label="Camera stream controls" aria-busy={busy}>
       <button className="secondary-button stream-toggle" type="button" disabled={Boolean(blockedReason)}

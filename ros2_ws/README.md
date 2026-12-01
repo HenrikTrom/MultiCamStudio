@@ -114,9 +114,9 @@ connection status instead of being labeled LIVE.
   30 Hz encoding ceiling. Slower publishers are not duplicated or accelerated.
 - Dimensions are learned from the first valid image. Restart the preview service
   after a resolution change. Recording and calibration validate one shared resolution across all cameras.
-- Browser transport is HEVC Main (`hevc_nvenc`) or CPU H.264 High (`libx264`) in
-  fragmented MP4 with the reference streamer's 13-byte record framing. The encoder
-  selects the level for the actual dimensions. HEVC uses an `hvc1` sample entry;
+- Browser transport is H.264 High (`libx264`/`h264_nvenc`) or HEVC Main (`hevc_nvenc`) in
+  fragmented MP4 with the reference streamer's 13-byte record framing. Fixed codec
+  levels cover all bounded Full-HD outputs. HEVC uses an `hvc1` sample entry;
   the browser codec string includes the profile/tier/level/constraints from `hvcC`.
   H.264 uses `avc1` with profile/level from the SPS. The browser/device must support
   MediaSource playback of the selected codec; HEVC availability varies by platform.
@@ -130,24 +130,25 @@ docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml up -d --build -
 docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu
 ```
 
-The GPU override exposes the video driver and selects `hevc_nvenc` explicitly for
+The GPU override exposes the video driver and selects `auto` (H.264 NVENC with CPU fallback) for
 previews, overriding the base configuration's CPU preview default.
 It requires Docker Compose >= 2.30, a working host NVIDIA driver, NVIDIA Container
-Toolkit, and a GPU supporting NVENC HEVC. Always keep both Compose files when
+Toolkit, and a GPU supporting NVENC H.264. Always keep both Compose files when
 recreating the service. Use `GPU_STREAMER_ENCODER` to override the preview choice
 in GPU mode. ROS bag and PNG recording require no video encoder.
 CPU throughput depends on camera count and resolution.
 
-`mccs-check-gpu` encodes synthetic 1280x720 RGB through the preview's real HEVC/fMP4
+`mccs-check-gpu` encodes synthetic 1280x720 RGB through the preview's real H.264/fMP4
 path without initializing ROS discovery or accessing cameras. The native command
-is `camera_tab_ros2_web_streamer --check-encoder [hevc_nvenc|libx264|auto] [width height channels]`, with
-`hevc_nvenc` as the probe default. Explicit `hevc_nvenc` never falls back to CPU;
+is `camera_tab_ros2_web_streamer --check-encoder [h264_nvenc|hevc_nvenc|libx264|auto] [width height channels]`, with
+`hevc_nvenc` as the native command default; `mccs-check-gpu` explicitly tests H.264.
+Explicit NVENC selection never falls back to CPU;
 only `auto` permits fallback. No FFmpeg CLI or compiler is needed in production.
 After stopping active previews, use `mccs-check-gpu 2048 1536 8` to test eight
-simultaneous sessions at that resolution. The check reports the actual encoder
+simultaneous sessions with that source resolution and bounded preview outputs. The check reports the actual encoder
 and browser codec for each channel. It does not benchmark sustained frame rate.
 The regression script `test/test_encoder.py` checks 2048x1536 with CPU encoding;
-use `--encoder hevc_nvenc --channels 8` in a GPU-enabled test container to check
+use `--encoder h264_nvenc --channels 8` in a GPU-enabled test container to check
 concurrent NVENC sessions. `STREAMER_EXECUTABLE` can select a freshly built binary.
 
 ## Recording
@@ -209,7 +210,8 @@ executable and its encoder/frame-rate settings have been removed.
    new synchronized ROS image set, detects shared ChArUco corners, undistorts
    observations, triangulates them, and reprojects through each camera's full
    pose and lens distortion. At least four shared corners in all cameras are
-   required. The preview marks observed corners green and reprojections red.
+   required. The preview shows neutral detected circles and camera-colored reprojection
+   crosses, with a matching serial-number legend.
 5. A candidate is published only after validation passes. The default mean
    reprojection limit is **5 px**, configurable through
    `CALIBRATION_MAX_REPROJECTION_ERROR_PX`. The GUI shows the measured error.
@@ -336,7 +338,7 @@ The validation script can also run directly inside the container:
 
 Camera metadata includes `online`, `preview_active`, `input_fps`, `stream_fps`,
 `publisher_count`, `received_frames`, `encoded_frames`, `invalid_frames`, and
-`last_image_age_ms`. `ready` means encoder initialization; `online` means recent
+`last_image_age_ms`. `ready` means a valid input image is available; `online` means recent
 image traffic. `fps: 30` remains the advertised preview limit for compatibility.
 
 ## Production and development images
@@ -588,3 +590,94 @@ runners, two consecutive offline GUI starts, persistent preview monitoring, grac
 shutdown, and unchanged binary timestamps. The production image also runs
 `mccs-check-runtime` during construction; it can be rerun with
 `docker compose exec multicamstudio mccs-check-runtime`.
+
+## Large-camera previews and native detail
+
+The preview accepts the original RGB8 images but encodes a separate, bounded
+presentation image. Grid overviews retain the entire frame, preserve its aspect
+ratio, never upscale, and fit within the HD limit of 1280 × 720 pixels
+(720 × 720 for square cameras). Focus peaking runs on those downscaled overview
+pixels, after resizing. `width`/`height` in camera metadata remain the original image dimensions; `preview_width`/`preview_height`
+report the encoded dimensions. A valid input can be `ready` before an encoder is
+allocated. Encoding begins when a stream viewer connects and its hardware/CPU
+resources are released when the final viewer disconnects. All grid viewers share
+one encoder and one latest full-resolution image per camera.
+
+Clicking a live tile opens a separate detail session centered at that position.
+At **1:1**, the detail stream crops original pixels into an output bounded by
+1920 × 1080, retaining the original camera aspect ratio: square cameras use
+1080 × 1080 crops, 4:3 cameras use 1440 × 1080 crops, and 16:9 cameras can use
+1920 × 1080 crops. The grid tiles use that same source aspect ratio.
+Dragging pans the crop; the wheel/slider zooms between **Fit** and **1:1**. Fit
+shows the complete image without changing its aspect ratio; zoom uses a uniform
+crop scale on both axes. Encoder dimensions are rounded to even pixels. ROI updates keep
+the encoder dimensions and MP4 session unchanged. Detail focus peaking filters only
+the decoded crop, with a matching Full-HD processing limit; it does not filter the
+full-resolution source image. Both focus overlays preserve video aspect ratio.
+Background tiles stop encoding
+while a detail view is open; hidden tabs and offscreen tiles also release their
+streams. Escape or the close button returns to the grid. Demo assets use local
+playback and do not request live ROI sessions.
+
+`STREAMER_PREVIEW_FPS` defaults to 10 and `STREAMER_DETAIL_FPS` to 20; both are
+bounded to 1–30 Hz and do not duplicate slower source frames. `STREAMER_ENCODER`
+accepts `libx264`, `h264_nvenc`, `hevc_nvenc`, or `auto`. Auto attempts H.264 NVENC
+then CPU H.264. The GPU Compose override now tries H.264 NVENC with CPU fallback for broad browser
+compatibility and rigs with limited hardware encoder sessions. Crop/resize and RGB-to-YUV conversion happen together on the CPU
+before encoding; this implementation does not upload full-size frames for CUDA
+resizing. Benchmark the intended camera rate, CPU, GPU and driver on each rig.
+The camera-to-ROS transport still carries full-resolution input at its source rate.
+
+The stream API supports:
+
+- `GET /api/cameras/<index>/stream`: shared overview.
+- `GET /api/cameras/<index>/stream?view=detail&session=<unique-id>&x=0.5&y=0.5&zoom=4.69`:
+  viewer-specific detail from the shared input. Centers are normalized source
+  coordinates. Optional `width`/`height` bound its fixed output, up to 1920/1080.
+- `POST /api/cameras/<index>/roi?session=<id>&x=0.6&y=0.4&zoom=3`:
+  update only crop center/zoom. Output dimensions belong to the initial session.
+
+At most two detail connections run concurrently per service; additional requests
+receive 503. Sessions use separate crop state and never create extra ROS image
+subscriptions. Encoder capability/session exhaustion is reported through existing
+preview errors; auto can fall back to software encoding. The browser caps control
+updates at 10 Hz and stops them when the detail view closes.
+
+Full-resolution PNG capture and calibration are independent of all preview modes.
+`RECORD_BUFFER_MIB` defaults to 1024 and bounds queued image payload across the rig,
+with at least one frame per camera and at most 32 per camera. A current capture set,
+image conversion buffers and DDS allocations need additional memory; the minimum
+complete image set can exceed a smaller configured budget. DDS subscription depth
+is one. Python validation uses the same queue-budget policy. Saving at 1 Hz reduces
+output frequency but does not reduce source ROS traffic or guarantee PNG/disk
+throughput for eight 25 MP cameras.
+
+Validation produces a presentation mosaic bounded by 1920 × 1080: neutral circles
+are detections, and crosses have a distinct color for each of up to eight cameras.
+The report's `camera_colors` maps serials to the exact marker colors. A compact
+legend appears below the image and in its enlarged view, with no text burned into
+the image. All reprojection errors are calculated in original image coordinates;
+legacy saved reports/images keep their existing red/green explanation.
+
+The additional native/ROS regression is `test/test_preview_rigs.py`. It checks a
+real 5064 × 5064 RGB8 image, bounded overview encoding, original-pixel ROI colors,
+panning without MP4 reconnection, viewer cleanup, and a single source subscription.
+Its DDS test environment needs sufficient shared-memory segment capacity for
+77 MB messages. `--check-encoder libx264 5064 5064 8` exercises eight bounded overview
+encoders without ROS transport. These are correctness checks, not throughput
+benchmarks or substitutes for testing the target workstation.
+
+To run the large-image regression reproducibly in an existing development image:
+
+```sh
+docker run --rm --network none --shm-size=4g \
+  -e ROS_DOMAIN_ID=138 -e FASTDDS_BUILTIN_TRANSPORTS=DEFAULT \
+  -e FASTRTPS_DEFAULT_PROFILES_FILE=/tests/fastdds-large-image-test.xml \
+  -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
+  mccs-ros2-devel:jazzy /opt/mccs/python/bin/python3 /tests/test_preview_rigs.py
+```
+
+The XML is an isolated test profile, with room for a 77 MB RGB message and its
+publisher, preview and recorder participants. It is not automatically applied to
+production publishers. Set `TEST_UNAVAILABLE_NVENC=1` in a container without GPU
+devices to also verify encoder-allocation failures remain retryable.

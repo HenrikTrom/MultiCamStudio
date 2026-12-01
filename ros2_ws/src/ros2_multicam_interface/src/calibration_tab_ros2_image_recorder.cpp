@@ -79,6 +79,7 @@ class Recorder : public rclcpp::Node {
     tolerance_ns_ = static_cast<std::int64_t>(setting("RECORD_SYNC_TOLERANCE_MS", 5, 0, 100) * 1e6);
     start_timeout_ = setting("RECORD_START_TIMEOUT_SEC", 15, 1, 120);
     stall_timeout_ = setting("RECORD_STALL_TIMEOUT_SEC", 5, 1, 120);
+    buffer_bytes_ = static_cast<std::uint64_t>(setting("RECORD_BUFFER_MIB", 1024, 16, 16384) * 1024 * 1024);
     max_frames_ = calibration_ ? static_cast<std::uint64_t>(capture_setting(config_, "calibration_capture_frames",
         "CALIBRATION_CAPTURE_FRAMES", 30, 3, 999, true)) : 1;
     const auto requested_period = calibration_ ? capture_setting(config_, "calibration_capture_interval_ms",
@@ -97,7 +98,7 @@ class Recorder : public rclcpp::Node {
       auto topic = topic_template;
       topic.replace(position, 8, ids_[index]);
       topics_.push_back(topic);
-      subscriptions_.push_back(create_subscription<Image>(topic, rclcpp::SensorDataQoS().keep_last(4),
+      subscriptions_.push_back(create_subscription<Image>(topic, rclcpp::SensorDataQoS().keep_last(1),
           [this, index](Image::ConstSharedPtr image) { receive(index, std::move(image)); }));
     }
   }
@@ -228,7 +229,16 @@ class Recorder : public rclcpp::Node {
     if (time < last_stamps_[index]) { fail("ROS image timestamps moved backwards"); return; }
     if (time == last_stamps_[index]) { ++dropped_[index]; return; }
     last_stamps_[index] = time;
-    if (queues_[index].size() >= 32) { queues_[index].pop_front(); ++dropped_[index]; }
+    // At least one frame per camera is necessary to form a synchronized set.
+    // Additional history shares one byte budget across the rig, rather than
+    // retaining up to 19.7 GB for eight 5064-square RGB8 cameras.
+    std::uint64_t queued_bytes = 0;
+    for (const auto& queued : queues_[index]) queued_bytes += queued->data.size();
+    while (!queues_[index].empty() && (queues_[index].size() >= 32 ||
+           queued_bytes + image->data.size() > buffer_bytes_ / ids_.size())) {
+      queued_bytes -= queues_[index].front()->data.size();
+      queues_[index].pop_front(); ++dropped_[index];
+    }
     queues_[index].push_back(std::move(image));
   }
   Json config_;
@@ -247,6 +257,7 @@ class Recorder : public rclcpp::Node {
   std::uint64_t max_frames_{0};
   std::atomic<std::int64_t> max_skew_ns_{0};
   std::int64_t period_ns_{0};
+  std::uint64_t buffer_bytes_{0};
   double start_timeout_{15}, stall_timeout_{5};
 };
 } // namespace

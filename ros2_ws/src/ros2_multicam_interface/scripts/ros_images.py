@@ -11,7 +11,7 @@ def capture_synchronized(settings, timeout=15.0, tolerance_ms=5.0):
     from rclpy.context import Context
     from rclpy.node import Node
     from rclpy.executors import SingleThreadedExecutor
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import Image
 
     ids = settings["serial_numbers"]
@@ -29,6 +29,9 @@ def capture_synchronized(settings, timeout=15.0, tolerance_ms=5.0):
     last = [0 for _ in ids]
     dimensions = None
     errors = []
+    buffer_bytes = int(os.environ.get("RECORD_BUFFER_MIB", "1024")) * 1024 * 1024
+    if not 16 * 1024 * 1024 <= buffer_bytes <= 16384 * 1024 * 1024:
+        raise ValueError("RECORD_BUFFER_MIB must be between 16 and 16384")
 
     def receive(index, message):
         nonlocal dimensions
@@ -51,13 +54,18 @@ def capture_synchronized(settings, timeout=15.0, tolerance_ms=5.0):
         if stamp == last[index]:
             return
         last[index] = stamp
+        queued_bytes = sum(len(item.data) for _, item in queues[index])
+        while queues[index] and (len(queues[index]) >= 32 or
+                queued_bytes + len(message.data) > buffer_bytes // len(ids)):
+            queued_bytes -= len(queues[index].popleft()[1].data)
         queues[index].append((stamp, message))
 
     subscriptions = []
     try:
         for index, sn in enumerate(ids):
             subscriptions.append(node.create_subscription(Image, template.replace("{serial}", sn),
-                lambda message, index=index: receive(index, message), qos_profile_sensor_data))
+                lambda message, index=index: receive(index, message),
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)))
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             executor.spin_once(timeout_sec=0.05)

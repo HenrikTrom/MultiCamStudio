@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from charuco_detector import create_detector
-from check_calibration import detect_patterns
+from check_calibration import detect_patterns, save_reprojection_preview
 
 
 class ValidationDetectionTests(unittest.TestCase):
@@ -18,6 +18,25 @@ class ValidationDetectionTests(unittest.TestCase):
                 "charuco_params_dict": 0, "charuco_params_square_size": 80,
                 "charuco_params_marker_to_square_ratio": 0.75,
                 "charuco_params_marker_border_pixel": 1}
+
+    def test_reprojection_legend_matches_camera_markers_and_bounds_preview(self):
+        images = {str(100 + index): np.zeros((1266, 1266, 3), np.uint8) for index in range(8)}
+        observed = {sn: np.array([[200., 200.]]) for sn in images}
+        predicted = {sn: np.array([[600., 600.]]) for sn in images}
+        with tempfile.TemporaryDirectory() as temporary:
+            legend = save_reprojection_preview(images, observed, predicted, Path(temporary))
+            self.assertEqual([entry["serial"] for entry in legend], list(images))
+            self.assertEqual(len({entry["color"] for entry in legend}), 8)
+            preview = cv2.imread(str(Path(temporary) / "back_projeced3d.jpg"))
+            self.assertLessEqual(preview.shape[1], 1920)
+            self.assertLessEqual(preview.shape[0], 1080)
+            for index, entry in enumerate(legend):
+                # The eight cameras form a 3x3 mosaic of 360-square tiles.
+                x, y = index % 3 * 360 + round(600 * 360 / 1266), index // 3 * 360 + round(600 * 360 / 1266)
+                expected = np.array([int(entry["color"][offset:offset + 2], 16) for offset in (5, 3, 1)])
+                patch = preview[y - 3:y + 4, x - 3:x + 4].reshape(-1, 3).astype(float)
+                self.assertLess(np.min(np.linalg.norm(patch - expected, axis=1)), 100)
+                self.assertFalse(np.any(images[entry["serial"]]), "Drawing must not change source images")
 
     def image(self, extra_ids=()):
         board = create_detector(self.settings).getBoard()

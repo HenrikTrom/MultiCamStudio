@@ -75,12 +75,14 @@ export default function CameraStream({
   focus,
   onStatus,
   onHistogram,
+  previewMode = "overview",
 }: {
   camera: Camera;
   enabled: boolean;
   focus: FocusPeakingSettings;
   onStatus: (message: string, error?: boolean) => void;
   onHistogram: (histogram: HistogramData) => void;
+  previewMode?: "overview" | "detail";
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -169,7 +171,10 @@ export default function CameraStream({
         };
 
         const response = await fetch(camera.source, { cache: "no-store", signal: connection.signal });
-        if (!response.ok || !response.body) throw new Error(`Stream returned HTTP ${response.status}`);
+        if (!response.ok || !response.body) {
+          const detail = await response.json().catch(() => null) as { error?: string } | null;
+          throw new Error(detail?.error || `Stream returned HTTP ${response.status}`);
+        }
         const reader = response.body.getReader();
         const readFrame = async () => {
           const timeout = window.setTimeout(() => connection.abort(), 5000);
@@ -248,6 +253,15 @@ export default function CameraStream({
     };
 
     let animation = 0;
+    let frameCallback = 0;
+    let frameRevision = 0;
+    const usesFrameCallback = typeof video.requestVideoFrameCallback === "function";
+    const presented = () => {
+      ++frameRevision;
+      frameCallback = video.requestVideoFrameCallback(presented);
+    };
+    if (usesFrameCallback) frameCallback = video.requestVideoFrameCallback(presented);
+    let resizedFrame: HTMLCanvasElement | null = null;
     try {
       program = gl.createProgram();
       if (!program) throw new Error("Could not create focus program");
@@ -290,20 +304,43 @@ export default function CameraStream({
       };
       let lastDraw = 0;
       let rendered = false;
+      let lastRevision = -1;
+      let lastSettings: FocusPeakingSettings | null = null;
       const draw = (now: number) => {
         animation = requestAnimationFrame(draw);
         const settings = focusRef.current;
         if (!settings.enabled || video.readyState < 2 || now - lastDraw < 1000 / settings.maxFps) return;
-        lastDraw = now;
-        const width = video.videoWidth;
-        const height = video.videoHeight;
+        const revision = usesFrameCallback ? frameRevision : video.getVideoPlaybackQuality?.().totalVideoFrames ?? video.currentTime;
+        if (revision === lastRevision && settings === lastSettings) return;
+        // Live detail video already contains the server-side ROI. Filter that
+        // crop directly; grid peaking uses only the bounded overview pixels.
+        const maxWidth = previewMode === "detail" ? 1920 : 1280;
+        const maxHeight = previewMode === "detail" ? 1080 : 720;
+        const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
+        const width = Math.floor(video.videoWidth * scale);
+        const height = Math.floor(video.videoHeight * scale);
         if (!width || !height) return;
         if (canvas.width !== width || canvas.height !== height) {
           canvas.width = width;
           canvas.height = height;
           gl.viewport(0, 0, width, height);
         }
-        try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video); } catch { return; }
+        try {
+          let input: TexImageSource = video;
+          if (width !== video.videoWidth || height !== video.videoHeight) {
+            // Downsample before upload/edge detection, including prerecorded
+            // demo media and sources served by an older preview backend.
+            resizedFrame ??= document.createElement("canvas");
+            if (resizedFrame.width !== width || resizedFrame.height !== height) {
+              resizedFrame.width = width; resizedFrame.height = height;
+            }
+            const context = resizedFrame.getContext("2d", { alpha: false });
+            if (!context) return;
+            context.drawImage(video, 0, 0, width, height);
+            input = resizedFrame;
+          }
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, input);
+        } catch { return; }
         const color = Number.parseInt(settings.color.slice(1), 16);
         gl.uniform2f(uniforms.texel, 1 / width, 1 / height);
         gl.uniform1f(uniforms.threshold, settings.threshold);
@@ -312,6 +349,9 @@ export default function CameraStream({
         gl.uniform1f(uniforms.radius, settings.radius);
         gl.uniform3f(uniforms.color, ((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
+        lastDraw = now;
+        lastRevision = revision;
+        lastSettings = settings;
         if (!rendered) {
           rendered = true;
           setFocusReady(true);
@@ -324,13 +364,14 @@ export default function CameraStream({
     }
     return () => {
       cancelAnimationFrame(animation);
+      if (usesFrameCallback) video.cancelVideoFrameCallback(frameCallback);
       setFocusReady(false);
       gl.deleteTexture(texture);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
       shaders.forEach((shader) => gl.deleteShader(shader));
     };
-  }, [enabled]);
+  }, [enabled, camera.source, previewMode]);
 
   useEffect(() => {
     onHistogram(emptyHistogram());

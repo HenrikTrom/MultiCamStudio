@@ -3,6 +3,9 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include "ros2_multicam_interface/preview_timeline.hpp"
+#include "ros2_multicam_interface/preview_view.hpp"
+#include <map>
+#include <cstring>
 #include <nlohmann/json.hpp>
 #include <deque>
 #include <fstream>
@@ -133,7 +136,6 @@ void check_ffmpeg(int value, const std::string& operation) {
 }
 
 constexpr int kPreviewFps = 30;
-constexpr auto kPreviewPeriod = std::chrono::nanoseconds(33333334);
 using Clock = std::chrono::steady_clock;
 
 std::string env_or(const char* name, const char* fallback) {
@@ -159,7 +161,7 @@ bool send_text(int socket, const std::string& text) {
 
 void respond(int socket, int status, const std::string& content_type,
              const std::string& body) {
-  const char* reason = status == 200 ? "OK" : status == 503 ? "Service Unavailable" : "Not Found";
+  const char* reason = status == 200 ? "OK" : status == 503 ? "Service Unavailable" : status == 400 ? "Bad Request" : "Not Found";
   std::ostringstream header;
   header << "HTTP/1.1 " << status << ' ' << reason
          << "\r\nContent-Type: " << content_type
@@ -216,13 +218,16 @@ class Fmp4Channel {
     bool keyframe{false};
   };
 
-  Fmp4Channel(int bitrate_mbit, std::string camera_id, std::string encoder)
+  Fmp4Channel(int bitrate_mbit, std::string camera_id, std::string encoder,
+              mccs::PreviewView view = {})
       : bitrate_mbit_(bitrate_mbit), camera_id_(std::move(camera_id)),
-        requested_encoder_(std::move(encoder)) {
+        requested_encoder_(std::move(encoder)), view_(view) {
+    fps_ = std::clamp(std::stoi(env_or(view.detail ? "STREAMER_DETAIL_FPS" : "STREAMER_PREVIEW_FPS",
+                                      view.detail ? "20" : "10")), 1, kPreviewFps);
+    timeline_ = mccs::PreviewTimeline(std::chrono::nanoseconds(1000000000LL / fps_ + 1));
     worker_ = std::thread([this] {
-      try {
-        encode_loop();
-      } catch (const std::exception& error) {
+      try { encode_loop(); }
+      catch (const std::exception& error) {
         spdlog::error("Camera {}: {}", camera_id_, error.what());
         std::lock_guard<std::mutex> lock(fragment_mutex_);
         error_ = error.what();
@@ -231,28 +236,46 @@ class Fmp4Channel {
       fragment_condition_.notify_all();
     });
   }
-
   Fmp4Channel(const Fmp4Channel&) = delete;
   Fmp4Channel& operator=(const Fmp4Channel&) = delete;
-
   ~Fmp4Channel() {
     stop_.store(true);
     input_condition_.notify_all();
     fragment_condition_.notify_all();
     if (worker_.joinable()) worker_.join();
+    release_encoder();
+  }
+  void add_viewer() {
+    { std::lock_guard<std::mutex> lock(fragment_mutex_); encoder_error_.clear(); }
+    ++viewers_; input_condition_.notify_all();
+  }
+  void remove_viewer() { --viewers_; input_condition_.notify_all(); }
+  int fps() const { return fps_; }
 
-    if (format_context_ != nullptr) {
-      if (!initialization_segment_.empty()) av_write_trailer(format_context_);
-      if (format_context_->pb != nullptr) {
-        av_freep(&format_context_->pb->buffer);
-        avio_context_free(&format_context_->pb);
-      }
-      avformat_free_context(format_context_);
+  std::shared_ptr<Fmp4Channel> detail(const std::string& session, const mccs::PreviewView& view) {
+    std::lock_guard<std::mutex> lock(input_mutex_);
+    for (auto it = details_.begin(); it != details_.end();) {
+      if (it->second.expired()) it = details_.erase(it); else ++it;
     }
-    sws_freeContext(sws_context_);
-    av_packet_free(&packet_);
-    av_frame_free(&frame_);
-    avcodec_free_context(&codec_context_);
+    if (auto existing = details_[session].lock()) return existing;
+    if (details_.size() > 2) throw std::runtime_error("Camera detail viewer limit reached");
+    auto child = std::make_shared<Fmp4Channel>(bitrate_mbit_, camera_id_ + "/detail", requested_encoder_, view);
+    if (latest_image_) child->submit(latest_image_);
+    details_[session] = child;
+    return child;
+  }
+  bool update_detail(const std::string& session, const mccs::PreviewView& view) {
+    std::shared_ptr<Fmp4Channel> child;
+    { std::lock_guard<std::mutex> lock(input_mutex_);
+      auto it = details_.find(session);
+      if (it != details_.end()) child = it->second.lock(); }
+    if (!child) return false;
+    { std::lock_guard<std::mutex> lock(child->input_mutex_);
+      // Output dimensions belong to the stream session. Changing them here
+      // would require a new encoder/header and a differently sized YUV buffer.
+      child->view_.x = view.x; child->view_.y = view.y; child->view_.zoom = view.zoom; }
+    child->request_keyframe();
+    return true;
   }
 
   void record_input(bool valid) {
@@ -264,39 +287,58 @@ class Fmp4Channel {
 
   void submit(Image::ConstSharedPtr image) {
     std::lock_guard<std::mutex> lock(input_mutex_);
-    pending_image_ = std::move(image);  // One retained ROS message; no pixel copy.
-    input_condition_.notify_one();
+    latest_image_ = std::move(image);  // One retained full-resolution image, shared by every viewer.
+    ++image_sequence_;
+    input_condition_.notify_all();
+    for (auto& entry : details_) if (auto child = entry.second.lock()) child->submit(latest_image_);
   }
 
   bool wait_until_ready() {
     std::unique_lock<std::mutex> lock(fragment_mutex_);
-    fragment_condition_.wait_for(lock, 1s, [&] {
-      return ready_ || stop_.load() || !running.load();
+    fragment_condition_.wait_for(lock, 3s, [&] {
+      return ready_ || !encoder_error_.empty() || stop_.load() || !running.load();
     });
     return ready_ && !stop_.load();
   }
 
   Json metadata() const {
+    int source_width = 0, source_height = 0;
+    std::vector<std::shared_ptr<Fmp4Channel>> details;
+    { std::lock_guard<std::mutex> lock(input_mutex_);
+      if (latest_image_) { source_width = latest_image_->width; source_height = latest_image_->height; }
+      for (const auto& entry : details_) if (auto child = entry.second.lock()) details.push_back(child); }
+    double detail_fps = 0;
+    int detail_viewers = 0;
+    for (const auto& child : details) {
+      const auto status = child->metadata();
+      detail_fps = std::max(detail_fps, status["stream_fps"].get<double>());
+      detail_viewers += status["viewers"].get<int>();
+    }
     std::lock_guard<std::mutex> lock(fragment_mutex_);
     std::lock_guard<std::mutex> stats_lock(stats_mutex_);
     const auto now = Clock::now();
     const bool online = input_rate_.active(now);
-    const bool preview_active = output_rate_.active(now) && !stop_.load();
-    return {{"width", ready_ ? width_ : 0}, {"height", ready_ ? height_ : 0},
-            {"ready", ready_ && !stop_.load()}, {"error", error_},
+    const bool overview_active = viewers_ > 0 && output_rate_.active(now) && !stop_.load();
+    const bool preview_active = overview_active || detail_fps > 0;
+    return {{"width", source_width}, {"height", source_height},
+            {"preview_width", width_}, {"preview_height", height_}, {"viewers", viewers_.load()},
+            {"detail_viewers", detail_viewers}, {"detail_fps", detail_fps},
+            {"ready", source_width > 0 && !stop_.load()}, {"error", error_},
+            {"encoder_error", encoder_error_},
             {"image_error", image_error_}, {"online", online},
             {"preview_active", preview_active},
             {"input_fps", online ? input_rate_.hz(now) : 0.0},
-            {"stream_fps", preview_active ? output_rate_.hz(now) : 0.0},
+            {"stream_fps", std::max(detail_fps, overview_active ? output_rate_.hz(now) : 0.0)},
             {"last_image_age_ms", input_rate_.total() ? Json(std::chrono::duration_cast<
                 std::chrono::milliseconds>(now - input_rate_.last()).count()) : Json(nullptr)},
             {"received_frames", input_rate_.total()}, {"invalid_frames", invalid_frames_},
-            {"encoded_frames", output_rate_.total()},
-            {"encoder", ready_ ? active_encoder_ : ""},
-            {"codec", ready_ ? active_codec_ : (requested_encoder_ == "libx264" ? kDefaultBrowserCodec : kDefaultHevcBrowserCodec)}};
+            {"encoded_frames", output_rate_.total()}, {"encoder", active_encoder_},
+            {"codec", requested_encoder_ == "hevc_nvenc" ? kDefaultHevcBrowserCodec
+                                                       : kDefaultBrowserCodec}};
   }
 
-  const std::vector<std::uint8_t>& initialization_segment() const {
+  std::vector<std::uint8_t> initialization_segment() const {
+    std::lock_guard<std::mutex> lock(fragment_mutex_);
     return initialization_segment_;
   }
 
@@ -318,6 +360,20 @@ class Fmp4Channel {
     auto* self = static_cast<Fmp4Channel*>(opaque);
     self->muxed_bytes_.insert(self->muxed_bytes_.end(), bytes, bytes + size);
     return size;
+  }
+
+  void release_encoder() {
+    std::lock_guard<std::mutex> lock(fragment_mutex_);
+    ready_ = false;
+    if (format_context_) {
+      if (format_context_->pb) { av_freep(&format_context_->pb->buffer); avio_context_free(&format_context_->pb); }
+      avformat_free_context(format_context_); format_context_ = nullptr;
+    }
+    sws_freeContext(sws_context_); sws_context_ = nullptr;
+    av_packet_free(&packet_); av_frame_free(&frame_); avcodec_free_context(&codec_context_);
+    stream_ = nullptr;
+    initialization_segment_.clear(); muxed_bytes_.clear(); latest_fragment_ = {};
+    timeline_ = mccs::PreviewTimeline(std::chrono::nanoseconds(1000000000LL / fps_ + 1)); next_frame_ = {};
   }
 
   void set_encoder_option(const char* name, const char* value) {
@@ -344,19 +400,21 @@ class Fmp4Channel {
       codec_context_->pix_fmt = AV_PIX_FMT_YUV420P;
       // Preserve active-input timing, including slow ROS publishers.
       codec_context_->time_base = AVRational{1, 90000};
-      codec_context_->framerate = AVRational{kPreviewFps, 1};
+      codec_context_->framerate = AVRational{fps_, 1};
       codec_context_->bit_rate = static_cast<std::int64_t>(bitrate_mbit_) * 1000000;
       codec_context_->rc_max_rate = codec_context_->bit_rate;
-      codec_context_->rc_buffer_size = codec_context_->bit_rate / kPreviewFps * 4;
-      codec_context_->gop_size = kPreviewFps;
+      codec_context_->rc_buffer_size = codec_context_->bit_rate / fps_ * 4;
+      codec_context_->gop_size = fps_;
       codec_context_->max_b_frames = 0;
       const bool hevc = codec->id == AV_CODEC_ID_HEVC;
+      const bool hardware = std::string(name).find("nvenc") != std::string::npos;
+      codec_context_->level = hevc ? 120 : 42;
       codec_context_->profile = hevc ? FF_PROFILE_HEVC_MAIN : FF_PROFILE_H264_HIGH;
-      // Let the encoder choose a valid level for the actual resolution and rate.
-      // H.264 level 4.2 cannot encode 2048x1536 (12,288 macroblocks > its 8,704 limit).
+      // Fixed codec levels cover every bounded Full-HD output and let a viewer
+      // select its MIME type before demand-driven encoder initialization.
       codec_context_->thread_count = 1;
       codec_context_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-      if (hevc) {
+      if (hardware) {
         set_encoder_option("preset", "p1");
         set_encoder_option("tune", "ull");
         set_encoder_option("rc", "cbr");
@@ -381,9 +439,8 @@ class Fmp4Channel {
       return true;
     };
     bool opened = false;
-    if (requested_encoder_ == "auto" || requested_encoder_ == "hevc_nvenc") {
-      opened = open_encoder("hevc_nvenc");
-    }
+    if (requested_encoder_ == "auto" || requested_encoder_ == "h264_nvenc") opened = open_encoder("h264_nvenc");
+    if (requested_encoder_ == "hevc_nvenc") opened = open_encoder("hevc_nvenc");
     if (!opened && (requested_encoder_ == "auto" || requested_encoder_ == "libx264")) {
       opened = open_encoder("libx264");
     }
@@ -397,12 +454,6 @@ class Fmp4Channel {
     frame_->height = height_;
     check_ffmpeg(av_frame_get_buffer(frame_, 32), "Could not allocate YUV frame");
 
-    sws_context_ = sws_getContext(
-        width_, height_, AV_PIX_FMT_RGB24, width_, height_, codec_context_->pix_fmt,
-        SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-    if (sws_context_ == nullptr) {
-      throw std::runtime_error("Could not create RGB to YUV converter");
-    }
   }
 
   void initialize_muxer() {
@@ -449,64 +500,82 @@ class Fmp4Channel {
     if (codec_context_->codec_id == AV_CODEC_ID_HEVC)
       active_codec_ = hevc_browser_codec(initialization_segment_);
     spdlog::info("Camera {}: {}x{}, {}, {}, preview limit {} Hz", camera_id_,
-                 width_, height_, active_encoder_, active_codec_, kPreviewFps);
+                 width_, height_, active_encoder_, active_codec_, fps_);
   }
 
   void encode_loop() {
+    std::uint64_t processed = 0;
+    int source_width = 0, source_height = 0;
     while (!stop_.load() && running.load()) {
       Image::ConstSharedPtr image;
+      mccs::PreviewView view;
       {
         std::unique_lock<std::mutex> lock(input_mutex_);
         input_condition_.wait(lock, [&] {
-          return pending_image_ || stop_.load() || !running.load();
-        });
-        // New arrivals replace the slot while we wait. No catch-up bursts and
-        // no duplicate frames when a publisher runs below the preview limit.
-        input_condition_.wait_until(lock, next_frame_, [&] {
-          return stop_.load() || !running.load();
+          return stop_.load() || !running.load() ||
+            (viewers_ == 0 && codec_context_) ||
+            (viewers_ > 0 && latest_image_ && image_sequence_ != processed);
         });
         if (stop_.load() || !running.load()) break;
-        image.swap(pending_image_);
+        if (viewers_ == 0) { lock.unlock(); release_encoder(); processed = 0; continue; }
+        input_condition_.wait_until(lock, next_frame_, [&] {
+          return stop_.load() || !running.load() || viewers_ == 0;
+        });
+        if (stop_.load() || !running.load()) break;
+        if (viewers_ == 0) continue;
+        image = latest_image_; processed = image_sequence_; view = view_;
       }
       const auto now = Clock::now();
-      next_frame_ = now + kPreviewPeriod;
+      next_frame_ = now + std::chrono::nanoseconds(1000000000LL / fps_ + 1);
+      const auto geometry = mccs::preview_geometry(image->width, image->height, view);
+      if (codec_context_ && (source_width != static_cast<int>(image->width) || source_height != static_cast<int>(image->height))) {
+        // Existing clients reconnect with the new initialization segment.
+        throw std::runtime_error("Camera changed resolution; restart preview service");
+      }
       if (!codec_context_) {
-        width_ = static_cast<int>(image->width);
-        height_ = static_cast<int>(image->height);
-        initialize_encoder();
-        initialize_muxer();
-        {
+        source_width = image->width; source_height = image->height;
+        try {
           std::lock_guard<std::mutex> lock(fragment_mutex_);
-          ready_ = true;
+          width_ = geometry.width; height_ = geometry.height;
+          initialize_encoder(); initialize_muxer(); ready_ = true; encoder_error_.clear();
+          force_keyframe_.store(true);
+          fragment_condition_.notify_all();
+        } catch (const std::exception& error) {
+          // Session exhaustion during grid/detail transitions is temporary.
+          // Preserve the input channel so a later viewer can retry normally.
+          release_encoder();
+          { std::lock_guard<std::mutex> lock(fragment_mutex_); encoder_error_ = error.what(); }
+          fragment_condition_.notify_all();
+          next_frame_ = now + 1s;
+          continue;
         }
-        fragment_condition_.notify_all();
       }
-      if (image->width != static_cast<unsigned>(width_) ||
-          image->height != static_cast<unsigned>(height_)) {
-        if (!resolution_warned_) spdlog::warn(
-            "Camera {} changed resolution; restart streamer to apply it", camera_id_);
-        resolution_warned_ = true;
-        continue;
-      }
-
       check_ffmpeg(av_frame_make_writable(frame_), "YUV frame is not writable");
-      const std::uint8_t* source_planes[] = {image->data.data(), nullptr, nullptr,
-                                             nullptr};
-      const int source_strides[] = {static_cast<int>(image->step), 0, 0, 0};
-      const int rows = sws_scale(sws_context_, source_planes, source_strides, 0,
-                                 height_, frame_->data, frame_->linesize);
-      if (rows != height_) {
-        spdlog::warn("Camera {}: pixel conversion returned {} of {} rows",
-                     camera_id_, rows, height_);
-        continue;
+      // Crop by offsetting into the original padded RGB rows, then resize and
+      // convert only the selected preview frame directly into bounded YUV420.
+      sws_context_ = sws_getCachedContext(sws_context_, geometry.crop_width, geometry.crop_height,
+          AV_PIX_FMT_RGB24, geometry.scaled_width, geometry.scaled_height, AV_PIX_FMT_YUV420P,
+          SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+      if (!sws_context_) throw std::runtime_error("Could not create preview scaler");
+      for (int plane = 0; plane < 3; ++plane) {
+        const int rows = plane ? height_ / 2 : height_;
+        std::memset(frame_->data[plane], plane ? 128 : 16, frame_->linesize[plane] * rows);
       }
-
+      const auto* rgb = image->data.data() + std::size_t(geometry.y) * image->step + geometry.x * 3;
+      const std::uint8_t* source_planes[] = {rgb, nullptr, nullptr, nullptr};
+      const int source_strides[] = {static_cast<int>(image->step), 0, 0, 0};
+      const int offset_x = ((width_ - geometry.scaled_width) / 2) & ~1;
+      const int offset_y = ((height_ - geometry.scaled_height) / 2) & ~1;
+      std::uint8_t* destination[] = {
+        frame_->data[0] + offset_y * frame_->linesize[0] + offset_x,
+        frame_->data[1] + offset_y / 2 * frame_->linesize[1] + offset_x / 2,
+        frame_->data[2] + offset_y / 2 * frame_->linesize[2] + offset_x / 2, nullptr};
+      if (sws_scale(sws_context_, source_planes, source_strides, 0, geometry.crop_height,
+                    destination, frame_->linesize) != geometry.scaled_height) continue;
       const auto timing = timeline_.advance(now);
-      frame_->pts = av_rescale_q(timing.timestamp_us, AVRational{1, 1000000},
-                                codec_context_->time_base);
+      frame_->pts = av_rescale_q(timing.timestamp_us, AVRational{1, 1000000}, codec_context_->time_base);
       const bool keyframe_requested = force_keyframe_.exchange(false);
-      frame_->pict_type = timing.resumed || keyframe_requested ? AV_PICTURE_TYPE_I
-                                                             : AV_PICTURE_TYPE_NONE;
+      frame_->pict_type = timing.resumed || keyframe_requested ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
       const int send_result = avcodec_send_frame(codec_context_, frame_);
       if (send_result < 0) {
         spdlog::error("Camera {}: avcodec_send_frame failed: {}", camera_id_,
@@ -528,7 +597,7 @@ class Fmp4Channel {
         packet_->stream_index = stream_->index;
         // Set duration in the codec time base before rescaling it to the MP4
         // stream time base (which the muxer is free to change in write_header).
-        packet_->duration = codec_context_->time_base.den / kPreviewFps;
+        packet_->duration = codec_context_->time_base.den / fps_;
         av_packet_rescale_ts(packet_, codec_context_->time_base,
                              stream_->time_base);
 
@@ -589,16 +658,21 @@ class Fmp4Channel {
   std::string active_encoder_;
   std::string active_codec_;
   std::string error_;
+  std::string encoder_error_;
   bool ready_{false};
-  bool resolution_warned_{false};
+  int fps_{10};
+  mccs::PreviewView view_;
+  std::atomic<int> viewers_{0};
   Clock::time_point next_frame_{};
   mccs::PreviewTimeline timeline_;
 
   std::atomic<bool> stop_{false};
   std::atomic<bool> force_keyframe_{true};
-  std::mutex input_mutex_;
+  mutable std::mutex input_mutex_;
   std::condition_variable input_condition_;
-  Image::ConstSharedPtr pending_image_;
+  Image::ConstSharedPtr latest_image_;
+  std::uint64_t image_sequence_{0};
+  std::map<std::string, std::weak_ptr<Fmp4Channel>> details_;
   std::thread worker_;
 
   mutable std::mutex stats_mutex_;
@@ -680,7 +754,7 @@ class RosCameraBank : public rclcpp::Node {
       camera["publisher_count"] = count_publishers(topics_[i]);
       camera.update({{"id", camera_ids_[i]}, {"name", "Camera " + std::to_string(i + 1)},
                      {"topic", topics_[i]}, {"stream", "/api/cameras/" + std::to_string(i) + "/stream"},
-                     {"fps", kPreviewFps}, {"encoding", "rgb8"}});
+                     {"fps", channels_[i]->fps()}, {"encoding", "rgb8"}});
       cameras.push_back(std::move(camera));
     }
     return {{"streaming", true}, {"transport", "fmp4"}, {"cameras", cameras},
@@ -721,11 +795,16 @@ bool send_record(int socket, std::uint8_t flags, std::uint64_t timestamp_us,
          send_all(socket, payload.data(), payload.size());
 }
 
-void stream_camera(int socket, RosCameraBank& cameras, std::size_t index) {
-  auto& channel = cameras.channel(index);
+void stream_channel(int socket, Fmp4Channel& channel) {
+  if (!channel.metadata()["ready"].get<bool>()) {
+    respond(socket, 503, "application/json", "{\"error\":\"Waiting for valid RGB8 images\"}");
+    return;
+  }
+  channel.add_viewer();
+  struct Viewer { Fmp4Channel& channel; ~Viewer() { channel.remove_viewer(); } } viewer{channel};
   if (!channel.wait_until_ready()) {
     respond(socket, 503, "application/json",
-            "{\"error\":\"Waiting for a valid rgb8 image or encoder unavailable\"}");
+            Json({{"error", channel.metadata()["encoder_error"]}}).dump());
     return;
   }
   const std::string header =
@@ -884,6 +963,49 @@ main().catch(e=>{document.querySelector('#summary').textContent=e.message;docume
 </script>
 </body></html>)HTML";
 
+std::map<std::string, std::string> query_parameters(std::string& path) {
+  std::map<std::string, std::string> values;
+  const auto separator = path.find('?');
+  if (separator == std::string::npos) return values;
+  std::istringstream query(path.substr(separator + 1));
+  path.resize(separator);
+  std::string item;
+  while (std::getline(query, item, '&')) {
+    const auto equals = item.find('=');
+    if (equals != std::string::npos) values[item.substr(0, equals)] = item.substr(equals + 1);
+  }
+  return values;
+}
+
+mccs::PreviewView detail_view(const std::map<std::string, std::string>& query) {
+  const auto number = [&](const char* key, double fallback) {
+    auto it = query.find(key);
+    if (it == query.end()) return fallback;
+    std::size_t consumed = 0;
+    const double value = std::stod(it->second, &consumed);
+    if (consumed != it->second.size() || !std::isfinite(value)) throw std::invalid_argument("Invalid ROI");
+    return value;
+  };
+  mccs::PreviewView view;
+  view.detail = true;
+  view.x = number("x", .5); view.y = number("y", .5); view.zoom = number("zoom", 1);
+  view.max_width = static_cast<int>(std::clamp(number("width", 1920), 2., 1920.)) & ~1;
+  view.max_height = static_cast<int>(std::clamp(number("height", 1080), 2., 1080.)) & ~1;
+  if (view.zoom < 1 || view.zoom > 64 || view.x < 0 || view.x > 1 || view.y < 0 || view.y > 1)
+    throw std::invalid_argument("Invalid ROI");
+  return view;
+}
+
+std::string viewer_session(const std::map<std::string, std::string>& query) {
+  auto it = query.find("session");
+  if (it == query.end() || it->second.empty() || it->second.size() > 64 ||
+      !std::all_of(it->second.begin(), it->second.end(), [](unsigned char c) { return std::isalnum(c) || c == '-'; }))
+    throw std::invalid_argument("Invalid detail session");
+  return it->second;
+}
+
+std::atomic<int> detail_viewers{0};
+
 void handle_client(int socket, RosCameraBank& cameras) {
   timeval timeout{2, 0};
   ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
@@ -900,6 +1022,7 @@ void handle_client(int socket, RosCameraBank& cameras) {
   std::string method;
   std::string path;
   request >> method >> path;
+  const auto query = query_parameters(path);
 
   if (method == "GET" && (path == "/" || path == "/index.html")) {
     respond(socket, 200, "text/html; charset=utf-8", kPlayerHtml);
@@ -917,8 +1040,9 @@ void handle_client(int socket, RosCameraBank& cameras) {
     respond(socket, 200, "application/json", cameras.metadata().dump());
   } else {
     const std::string prefix = "/api/cameras/";
-    const std::string suffix = "/stream";
-    if (method == "GET" && path.size() > prefix.size() + suffix.size() &&
+    const bool roi_update = method == "POST" && path.size() >= 4 && path.substr(path.size() - 4) == "/roi";
+    const std::string suffix = roi_update ? "/roi" : "/stream";
+    if ((method == "GET" || roi_update) && path.size() > prefix.size() + suffix.size() &&
         path.compare(0, prefix.size(), prefix) == 0 &&
         path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0) {
       try {
@@ -928,14 +1052,28 @@ void handle_client(int socket, RosCameraBank& cameras) {
             [](unsigned char c) { return std::isdigit(c); })) throw std::invalid_argument("index");
         const std::size_t index = std::stoul(number);
         if (index < cameras.size()) {
-          stream_camera(socket, cameras, index);
+          if (roi_update) {
+            const bool found = cameras.channel(index).update_detail(viewer_session(query), detail_view(query));
+            respond(socket, found ? 200 : 404, "application/json", found ? "{\"updated\":true}" : "{\"error\":\"Detail session not found\"}");
+          } else if (query.count("view") && query.at("view") == "detail") {
+            const auto view = detail_view(query);
+            const auto session = viewer_session(query);
+            if (++detail_viewers > 2) {
+              --detail_viewers;
+              respond(socket, 503, "application/json", "{\"error\":\"Detail viewer limit reached\"}");
+            } else {
+              struct DetailLease { ~DetailLease() { --detail_viewers; } } lease;
+              auto detail = cameras.channel(index).detail(session, view);
+              stream_channel(socket, *detail);
+            }
+          } else stream_channel(socket, cameras.channel(index));
         } else {
           respond(socket, 404, "application/json",
                   "{\"error\":\"camera not found\"}");
         }
-      } catch (...) {
-        respond(socket, 404, "application/json",
-                "{\"error\":\"camera not found\"}");
+      } catch (const std::exception& error) {
+        respond(socket, std::string(error.what()) == "index" ? 404 : 400,
+                "application/json", Json({{"error", error.what()}}).dump());
       }
     } else {
       respond(socket, 404, "application/json", "{\"error\":\"not found\"}");
@@ -994,13 +1132,13 @@ class RosSpinner {
 // Exercise the real RGB -> encoded video -> fragmented MP4 path without ROS discovery,
 // physical cameras, disk output or HTTP clients. Encoder enumeration is not enough.
 int check_encoder(const std::string& encoder, int width, int height, int count) {
-  if (encoder != "hevc_nvenc" && encoder != "libx264" && encoder != "auto")
-    throw std::runtime_error("Encoder must be hevc_nvenc, libx264 or auto");
+  if (encoder != "hevc_nvenc" && encoder != "h264_nvenc" && encoder != "libx264" && encoder != "auto")
+    throw std::runtime_error("Encoder must be h264_nvenc, hevc_nvenc, libx264 or auto");
   if (width < 2 || width > 8192 || height < 2 || height > 8192 || (width & 1) || (height & 1) || count < 1 || count > 32)
     throw std::runtime_error("Probe dimensions must be even, 2..8192; channels must be 1..32");
   std::vector<std::unique_ptr<Fmp4Channel>> channels;
   for (int i = 0; i < count; ++i)
-    channels.push_back(std::make_unique<Fmp4Channel>(4, "encoder-check-" + std::to_string(i), encoder));
+    { channels.push_back(std::make_unique<Fmp4Channel>(4, "encoder-check-" + std::to_string(i), encoder)); channels.back()->add_viewer(); }
   auto image = std::make_shared<Image>();
   image->width = width;
   image->height = height;
@@ -1016,14 +1154,16 @@ int check_encoder(const std::string& encoder, int width, int height, int count) 
       Fmp4Channel::Fragment fragment;
       encoded[i] = channels[i]->wait_for_fragment(0, fragment) && !fragment.bytes.empty();
       const auto status = channels[i]->metadata();
-      if (!status.at("error").get<std::string>().empty())
-        throw std::runtime_error("Channel " + std::to_string(i) + ": " + status.at("error").get<std::string>());
+      const auto failure = status.at("error").get<std::string>().empty()
+        ? status.at("encoder_error").get<std::string>() : status.at("error").get<std::string>();
+      if (!failure.empty()) throw std::runtime_error("Channel " + std::to_string(i) + ": " + failure);
     }
     if (std::all_of(encoded.begin(), encoded.end(), [](bool value) { return value; })) {
       Json statuses = Json::array();
       for (auto& channel : channels) {
         const auto status = channel->metadata();
-        statuses.push_back({{"encoder", status.at("encoder")}, {"codec", status.at("codec")}});
+        statuses.push_back({{"encoder", status.at("encoder")}, {"codec", status.at("codec")},
+          {"preview_width", status.at("preview_width")}, {"preview_height", status.at("preview_height")}});
       }
       std::cout << Json({{"success", true}, {"channels", statuses},
         {"width", width}, {"height", height}}).dump() << '\n';
@@ -1040,10 +1180,10 @@ int main(int argc, char** argv) {
   av_log_set_level(AV_LOG_WARNING);
   if (argc > 1 && std::string(argv[1]) == "--help") {
     std::cout << "Usage: camera_tab_ros2_web_streamer [calibration.json] [port] [Mbit/s per camera]\n"
-                 "       camera_tab_ros2_web_streamer --check-encoder [hevc_nvenc|libx264|auto] [width height channels]\n"
+                 "       camera_tab_ros2_web_streamer --check-encoder [h264_nvenc|hevc_nvenc|libx264|auto] [width height channels]\n"
                  "Environment: CAMERA_CALIBRATION_FILE, ROS_IMAGE_TOPIC_TEMPLATE, "
-                 "STREAMER_PORT, STREAMER_BITRATE_MBIT, STREAMER_ENCODER=auto|libx264|hevc_nvenc\n"
-                 "Input: sensor_msgs/msg/Image rgb8; output limit: 30 Hz.\n";
+                 "STREAMER_PORT, STREAMER_BITRATE_MBIT, STREAMER_ENCODER=auto|libx264|h264_nvenc|hevc_nvenc\n"
+                 "Input: sensor_msgs/msg/Image rgb8; overview: up to 1280x720 at 10 Hz; detail: up to 1920x1080 at 20 Hz.\n";
     return 0;
   }
   if (argc > 1 && std::string(argv[1]) == "--check-encoder") {
@@ -1070,7 +1210,7 @@ int main(int argc, char** argv) {
     const int bitrate_mbit = std::stoi(argc > 3 ? argv[3] : env_or("STREAMER_BITRATE_MBIT", "4"));
     const auto encoder = env_or("STREAMER_ENCODER", "auto");
     if (port < 1 || port > 65535 || bitrate_mbit < 1 || bitrate_mbit > 1000 ||
-        (encoder != "auto" && encoder != "hevc_nvenc" && encoder != "libx264")) {
+        (encoder != "auto" && encoder != "h264_nvenc" && encoder != "hevc_nvenc" && encoder != "libx264")) {
       throw std::runtime_error("Invalid port, bitrate or encoder; see --help");
     }
     spdlog::info("Requested preview encoder: {}", encoder);
@@ -1097,7 +1237,7 @@ int main(int argc, char** argv) {
       throw std::runtime_error("Could not bind HTTP server to port " + std::to_string(port));
     }
     spdlog::info("Open http://HOST:{} ({} Mbit/s per camera, {} Hz limit)",
-                 port, bitrate_mbit, kPreviewFps);
+                 port, bitrate_mbit, cameras->channel(0).fps());
     while (running.load()) {
       pollfd listener{server, POLLIN, 0};
       const int ready = ::poll(&listener, 1, 100);

@@ -1,6 +1,6 @@
-import { demoMode } from "../api/runtime";
+import { apiFetch, demoMode } from "../api/runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Columns2, Columns3, Focus as FocusIcon, Grid2X2, Maximize2, Minimize2, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Columns2, Columns3, Focus as FocusIcon, Grid2X2, Maximize2, Minimize2, RefreshCw, SlidersHorizontal, X } from "lucide-react";
 import type { Camera } from "../api/backend";
 import { CameraControls, useCameraService } from "./CameraService";
 import CameraStream, { emptyHistogram, type FocusPeakingSettings, type HistogramData } from "./CameraStream";
@@ -37,7 +37,9 @@ function Histogram({ data, active }: { data: HistogramData; active: boolean }) {
   return <canvas ref={canvasRef} width={512} height={72} aria-label="256-bin RGB and luminance histogram" />;
 }
 
-function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: FocusPeakingSettings; streaming: boolean }) {
+function CameraTile({ camera, focus, streaming, expanded, onExpand }: {
+  camera: Camera; focus: FocusPeakingSettings; streaming: boolean; expanded: boolean; onExpand: (value: boolean) => void;
+}) {
   const enabled = streaming && camera.online && camera.ready && !camera.error && !camera.imageError;
   const framePointer = useRef<{
     id: number;
@@ -49,8 +51,49 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
   const dragged = useRef(false);
   const [failed, setFailed] = useState(false);
   const [status, setStatus] = useState("Connecting…");
-  const [expanded, setExpanded] = useState(false);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [pan, setPan] = useState({ x: .5, y: .5 });
+  const [zoom, setZoom] = useState(1);
+  const detailScale = Math.min(1, 1920 / (camera.width || 1920), 1080 / (camera.height || 1080));
+  const detailWidth = Math.max(2, Math.floor(camera.width * detailScale / 2) * 2);
+  const detailHeight = Math.max(2, Math.floor(camera.height * detailScale / 2) * 2);
+  const nativeZoom = 1 / detailScale;
+  const session = useRef("");
+  const roi = useRef({ ...pan, zoom });
+  const cropFractionX = Math.max(detailScale, 1 / zoom);
+  const cropFractionY = cropFractionX;
+  roi.current = { x: Math.max(cropFractionX / 2, Math.min(1 - cropFractionX / 2, pan.x)),
+    y: Math.max(cropFractionY / 2, Math.min(1 - cropFractionY / 2, pan.y)), zoom };
+  const [detailSource, setDetailSource] = useState("");
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    if (!frameRef.current || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(frameRef.current);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!expanded || demoMode || !enabled) return;
+    const controller = new AbortController();
+    let last = "", pending = false;
+    const update = async () => {
+      const query = new URLSearchParams({ session: session.current, x: String(roi.current.x),
+        y: String(roi.current.y), zoom: String(roi.current.zoom) }).toString();
+      if (query === last || pending) return;
+      pending = true;
+      try {
+        const response = await apiFetch(`${camera.source.replace(/\/stream$/, "/roi")}?${query}`,
+          { method: "POST", signal: controller.signal });
+        if (response.ok) last = query;
+      } catch { /* Reconnect and the next control update can retry. */ }
+      finally { pending = false; }
+    };
+    const timer = window.setInterval(() => void update(), 100);
+    void update();
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [expanded, camera.source, enabled]);
+  const previewCamera = { ...camera, source: expanded && !demoMode ? detailSource : camera.source };
+  const previewEnabled = enabled && (visible || expanded);
   const [histogram, setHistogram] = useState<HistogramData>(emptyHistogram);
   const handleStatus = useCallback((message: string, error = false) => {
     setStatus(message);
@@ -62,39 +105,52 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
     if (!expanded) return;
     const close = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setExpanded(false);
-        setPan({ x: 0, y: 0 });
+        onExpand(false);
       }
     };
     window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [expanded]);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", close); document.body.style.overflow = previousOverflow; };
+  }, [expanded, onExpand]);
 
-  const toggleExpanded = () => {
-    setExpanded((value) => !value);
-    setPan({ x: 0, y: 0 });
+  const toggleExpanded = (x = .5, y = .5) => {
+    if (!expanded) {
+      session.current = `roi-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setPan({ x, y }); setZoom(nativeZoom);
+      setDetailSource(`${camera.source}?${new URLSearchParams({ view: "detail", session: session.current,
+        x: String(x), y: String(y), zoom: String(nativeZoom) })}`);
+    }
+    onExpand(!expanded);
   };
 
   const problem = camera.error || camera.imageError;
   const visibleStatus = !streaming ? "Preview stopped" : problem || (!camera.online ?
     camera.publisherCount ? "Waiting for images" : "Topic offline" : !camera.ready ? "Preparing preview…" : status);
-  const live = enabled && camera.previewActive && !failed;
+  const live = previewEnabled && (expanded && !demoMode ? status === "Live" : camera.previewActive) && !failed;
   const hz = (value: number) => `${value.toFixed(1)} Hz`;
 
   return (
     <article className="camera-tile" data-camera-id={camera.id}>
       <div
+        ref={frameRef}
+        data-preview-demo={demoMode || undefined}
         className={expanded ? "camera-frame expanded" : "camera-frame"}
         role="button"
         tabIndex={0}
         aria-label={expanded ? `Drag to pan ${camera.name}; click or press Escape to close` : `Enlarge ${camera.name}`}
-        style={{ "--pan-x": `${pan.x}px`, "--pan-y": `${pan.y}px` } as React.CSSProperties}
-        onClick={() => {
+        style={{ ...(!expanded && camera.width && camera.height ? { aspectRatio: `${camera.width} / ${camera.height}` } : {}),
+          ...(demoMode && expanded ? { "--pan-x": `${(.5 - roi.current.x) * camera.width}px`, "--pan-y": `${(.5 - roi.current.y) * camera.height}px`, "--detail-zoom": zoom } : {}) } as React.CSSProperties}
+        onClick={(event) => {
           if (dragged.current) {
             dragged.current = false;
             return;
           }
-          toggleExpanded();
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const scale = Math.min(bounds.width / (camera.width || 1), bounds.height / (camera.height || 1));
+          const width = camera.width * scale, height = camera.height * scale;
+          toggleExpanded(Math.max(0, Math.min(1, (event.clientX - bounds.left - (bounds.width - width) / 2) / (width || 1))),
+            Math.max(0, Math.min(1, (event.clientY - bounds.top - (bounds.height - height) / 2) / (height || 1))));
         }}
         onPointerDown={(event) => {
           if (!expanded || event.button !== 0) return;
@@ -103,8 +159,8 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
             id: event.pointerId,
             x: event.clientX,
             y: event.clientY,
-            panX: pan.x,
-            panY: pan.y,
+            panX: roi.current.x,
+            panY: roi.current.y,
           };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
@@ -115,24 +171,30 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
           const deltaY = event.clientY - pointer.y;
           if (Math.abs(deltaX) + Math.abs(deltaY) > 2) dragged.current = true;
           const bounds = event.currentTarget.getBoundingClientRect();
+          const outWidth = detailWidth, outHeight = detailHeight;
+          const displayWidth = Math.min(bounds.width, bounds.height * outWidth / (outHeight || 1));
+          const displayHeight = displayWidth * outHeight / (outWidth || 1);
           setPan({
-            x: Math.max(-bounds.width / 2, Math.min(bounds.width / 2, pointer.panX + deltaX)),
-            y: Math.max(-bounds.height / 2, Math.min(bounds.height / 2, pointer.panY + deltaY)),
+            x: Math.max(0, Math.min(1, pointer.panX - deltaX / (displayWidth || 1) * cropFractionX)),
+            y: Math.max(0, Math.min(1, pointer.panY - deltaY / (displayHeight || 1) * cropFractionY)),
           });
         }}
         onPointerUp={(event) => {
           if (framePointer.current?.id === event.pointerId) framePointer.current = null;
         }}
         onPointerCancel={() => { framePointer.current = null; }}
+        onWheel={(event) => { if (expanded) setZoom((value) => Math.max(1, Math.min(nativeZoom, value * Math.exp(-event.deltaY * .002)))); }}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             toggleExpanded();
           }
         }}
       >
-        <CameraStream enabled={enabled} camera={camera} focus={focus} onStatus={handleStatus} onHistogram={handleHistogram} />
-        {(!enabled || failed) && (
+        <CameraStream enabled={previewEnabled} camera={previewCamera} previewMode={expanded ? "detail" : "overview"}
+          focus={focus} onStatus={handleStatus} onHistogram={handleHistogram} />
+        {(!previewEnabled || failed) && (
           <div className="signal-fallback">
             <RefreshCw size={25} />
             <span>{visibleStatus}</span>
@@ -140,6 +202,15 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
           </div>
         )}
         <div className={live ? "stream-badge" : "stream-badge offline"}><span />{live ? demoMode ? "DEMO" : "LIVE" : camera.online && streaming ? "ONLINE" : "OFFLINE"}</div>
+        {expanded && <div className="detail-controls" role="toolbar" aria-label="Detail view controls"
+          onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+          <span>{demoMode ? "Demo preview" : "Detail"} · {Math.round(zoom / nativeZoom * 100)}%</span>
+          <button onClick={() => { setZoom(1); setPan({ x: .5, y: .5 }); }}>Fit</button>
+          <button onClick={() => setZoom(nativeZoom)}>1:1</button>
+          <input aria-label="Detail zoom" type="range" min="1" max={nativeZoom} step="0.01" value={zoom}
+            disabled={nativeZoom <= 1} onChange={(event) => setZoom(Number(event.target.value))} />
+          <button aria-label="Close detail view" onClick={() => onExpand(false)}><X size={15} /></button>
+        </div>}
         <span className="icon-overlay" aria-hidden="true">{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</span>
       </div>
       <div className="camera-histogram"><div><strong>Histogram</strong><span className="histogram-legend"><i className="luma" />Y<i className="red" />R<i className="green" />G<i className="blue" />B</span></div><Histogram data={histogram} active={live} /></div>
@@ -159,7 +230,14 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
 
 export default function CameraPage() {
   const [columns, setColumns] = useState(3);
-  const { cameras: streamCameras, streaming, generation: streamGeneration, onlineCount } = useCameraService();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setPageVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const { cameras: streamCameras, streaming, generation: streamGeneration } = useCameraService();
   const [focus, setFocus] = useState<FocusPeakingSettings>({
     enabled: true,
     threshold: 0.35,
@@ -204,9 +282,10 @@ export default function CameraPage() {
         <label className="focus-color">Color<input type="color" value={focus.color} onChange={(event) => setFocus((value) => ({ ...value, color: event.target.value }))} /></label>
       </section>
 
-      <p className="stream-explanation">{demoMode ? "Five synchronized prerecorded camera views. Topic status and frequencies are illustrative." : streaming ? `${onlineCount} of ${streamCameras.length} configured topics are delivering images. Frequencies are measured over 2 seconds; a topic is offline after 2 seconds without an image.` : "Preview monitoring is unavailable. Retrying automatically…"}</p>
+      {(demoMode || !streaming) && <p className="stream-explanation">{demoMode ? "Five synchronized prerecorded camera views. Topic status and frequencies are illustrative." : "Preview monitoring is unavailable. Retrying automatically…"}</p>}
       <section className="camera-grid" style={{ "--columns": columns } as React.CSSProperties}>
-        {streamCameras.map((camera) => <CameraTile camera={camera} focus={focus} streaming={streaming} key={`${camera.id}-${streamGeneration}`} />)}
+        {streamCameras.map((camera) => <CameraTile camera={camera} focus={focus} streaming={streaming && pageVisible && (!expandedId || expandedId === camera.id)}
+          expanded={expandedId === camera.id} onExpand={(value) => setExpandedId(value ? camera.id : null)} key={`${camera.id}-${streamGeneration}`} />)}
       </section>
       {streamCameras.length === 0 && <section className="surface pending-feature"><p>{streaming ? "Loading configured topics…" : "Waiting for preview monitoring to load your configured camera topics…"}</p></section>}
       <LogPanel title="Camera service" />

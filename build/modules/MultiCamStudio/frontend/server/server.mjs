@@ -141,7 +141,7 @@ export async function startMccs(options = {}) {
           domain: process.env.ROS_DOMAIN_ID || '0',
           topicTemplate: process.env.ROS_IMAGE_TOPIC_TEMPLATE || '/grasshopper/camera_{serial}/image_raw',
           cameraControlService: cameraControl.service,
-          previewLimit: 30, configFile: config,
+          previewLimit: Number(process.env.STREAMER_PREVIEW_FPS || 10), configFile: config,
         } });
       }
       if (await workflows.handle(request, response, path, url)) return;
@@ -149,9 +149,10 @@ export async function startMccs(options = {}) {
         return json(response, 501, { error: 'This feature is not available in the ROS 2 application yet.' });
       }
       if (path.startsWith('/api/')) {
-        if (request.method !== 'GET') return json(response, 405, { error: 'Method not allowed' });
+        const roiUpdate = request.method === 'POST' && /^\/api\/cameras\/\d+\/roi$/.test(path);
+        if (request.method !== 'GET' && !roiUpdate) return json(response, 405, { error: 'Method not allowed' });
         const upstream = httpRequest({ hostname: '127.0.0.1', port: streamerPort,
-          path: request.url, method: 'GET' }, (incoming) => {
+          path: request.url, method: request.method }, (incoming) => {
           response.writeHead(incoming.statusCode ?? 502, incoming.headers);
           incoming.on('error', () => response.destroy());
           incoming.pipe(response);

@@ -7,9 +7,10 @@ import { extname, resolve, sep } from 'node:path';
 import { chromium } from 'playwright';
 
 const dist = resolve(process.env.MCCS_TEST_DIST || '/app-dist');
-let records = [];
+let records = [], detailRecords = [];
+const streamRequests = [], roiUpdates = [];
 const camera = { id: '1', name: 'Camera 1', stream: '/api/cameras/1/stream',
-  codec: 'avc1.42001e', width: 320, height: 240, fps: 15, topic: '/test/image_raw',
+  codec: 'avc1.420028', width: 320, height: 240, fps: 15, topic: '/test/image_raw',
   online: true, ready: true, preview_active: true, input_fps: 15, stream_fps: 15,
   publisher_count: 1, error: '', image_error: '' };
 const server = createServer(async (request, response) => {
@@ -19,14 +20,20 @@ const server = createServer(async (request, response) => {
   if (path === '/local-api/camera-stream/status') return json({ streaming: true,
     busy: false, service: '/test/cameras', rosDomainId: '97', logs: [] });
   if (path === '/local-api/recorder/status') return json({ recording: false });
+  if (path === '/api/cameras/1/roi' && request.method === 'POST') {
+    roiUpdates.push(new URL(request.url, 'http://localhost').searchParams);
+    return json({ updated: true });
+  }
   if (path === camera.stream) {
+    streamRequests.push(request.url);
     response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
     response.flushHeaders();
     let index = 0;
+    const selected = new URL(request.url, "http://localhost").searchParams.get("view") === "detail" ? detailRecords : records;
     // Leave time to verify the raw video is visible before any frame arrives.
     const start = setTimeout(() => {
       const timer = setInterval(() => {
-        if (index < records.length) response.write(records[index++]);
+        if (index < selected.length) response.write(selected[index++]);
       }, 100);
       response.on('close', () => clearInterval(timer));
     }, 1000);
@@ -52,18 +59,20 @@ const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 
 try {
   const encoder = await browser.newPage();
   // Chrome can encode a real fragmented H.264 MP4 without an FFmpeg dependency.
-  const encoded = Buffer.from(await encoder.evaluate(async () => {
+  const encode = async (width, height) => Buffer.from(await encoder.evaluate(async ({ width, height }) => {
     const canvas = document.createElement('canvas');
-    canvas.width = 320; canvas.height = 240;
+    // Deliberately larger than the grid budget: peaking must downsample before
+    // uploading this decoded frame, even if a legacy/demo source sends Full HD.
+    canvas.width = width; canvas.height = height;
     const context = canvas.getContext('2d');
     const stream = canvas.captureStream(15);
-    const recorder = new MediaRecorder(stream, { mimeType: 'video/mp4;codecs=avc1.42001E',
+    const recorder = new MediaRecorder(stream, { mimeType: 'video/mp4;codecs=avc1.420028',
       videoKeyFrameIntervalDuration: 500 });
     const chunks = [];
     recorder.ondataavailable = (event) => chunks.push(event.data);
     const completed = new Promise((done) => { recorder.onstop = done; });
     const draw = () => {
-      context.fillStyle = '#315542'; context.fillRect(0, 0, 320, 240);
+      context.fillStyle = '#315542'; context.fillRect(0, 0, canvas.width, canvas.height);
       context.fillStyle = '#f58b81'; context.fillRect(50, 40, 100, 100);
     };
     draw();
@@ -73,26 +82,31 @@ try {
     recorder.stop(); await completed;
     clearInterval(timer); stream.getTracks().forEach((track) => track.stop());
     return Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));
-  }));
+  }, { width, height }));
+  const [encoded, detailEncoded] = await Promise.all([encode(1920, 1080), encode(1080, 1080)]);
   await encoder.close();
   // Separate initialization and media fragments, then add the MCCS wire headers.
-  const boundaries = [];
-  for (let offset = 0; offset < encoded.length;) {
-    const size = encoded.readUInt32BE(offset);
-    assert.ok(size >= 8 && offset + size <= encoded.length, 'Valid MP4 box');
-    if (encoded.toString('ascii', offset + 4, offset + 8) === 'moof') boundaries.push(offset);
-    offset += size;
-  }
-  assert.ok(boundaries.length > 1, 'Fixture has multiple MP4 fragments');
-  const segments = [encoded.subarray(0, boundaries[0]), ...boundaries.map((start, index) =>
-    encoded.subarray(start, boundaries[index + 1] || encoded.length))];
-  records = segments.map((segment, index) => {
-    const header = Buffer.alloc(13);
-    header[0] = index === 0 ? 1 : 2;
-    header.writeUInt32BE(segment.length, 1);
-    header.writeBigUInt64BE(BigInt(index * 100000), 5);
-    return Buffer.concat([header, segment]);
-  });
+  const framed = (encoded) => {
+    const boundaries = [];
+    for (let offset = 0; offset < encoded.length;) {
+      const size = encoded.readUInt32BE(offset);
+      assert.ok(size >= 8 && offset + size <= encoded.length, 'Valid MP4 box');
+      if (encoded.toString('ascii', offset + 4, offset + 8) === 'moof') boundaries.push(offset);
+      offset += size;
+    }
+    assert.ok(boundaries.length > 1, 'Fixture has multiple MP4 fragments');
+    const segments = [encoded.subarray(0, boundaries[0]), ...boundaries.map((start, index) =>
+      encoded.subarray(start, boundaries[index + 1] || encoded.length))];
+    return segments.map((segment, index) => {
+      const header = Buffer.alloc(13);
+      header[0] = index === 0 ? 1 : 2;
+      header.writeUInt32BE(segment.length, 1);
+      header.writeBigUInt64BE(BigInt(index * 100000), 5);
+      return Buffer.concat([header, segment]);
+    });
+  };
+  records = framed(encoded);
+  detailRecords = framed(detailEncoded);
 
   const variants = ['standard', 'managed-only', 'managed-codec', 'no-frame-callback'];
   for (const standalone of process.env.MCCS_TEST_STREAMER ? [false, true] : [false]) {
@@ -102,6 +116,18 @@ try {
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       await page.addInitScript(({ variant }) => {
+        window.__focusUploads = [];
+        const upload = WebGL2RenderingContext.prototype.texImage2D;
+        WebGL2RenderingContext.prototype.texImage2D = function (...args) {
+          if (this.canvas.classList.contains('focus-canvas')) {
+            const source = args.at(-1);
+            window.__focusUploads.push({ width: source.videoWidth || source.width,
+              height: source.videoHeight || source.height,
+              source: source instanceof HTMLVideoElement ? 'video' : 'canvas' });
+            if (window.__focusUploads.length > 100) window.__focusUploads.shift();
+          }
+          return upload.apply(this, args);
+        };
         if (variant === 'no-frame-callback') {
           HTMLVideoElement.prototype.requestVideoFrameCallback = undefined;
           HTMLVideoElement.prototype.cancelVideoFrameCallback = undefined;
@@ -158,6 +184,11 @@ try {
       assert.equal(await page.locator('video').evaluate((video) => getComputedStyle(video).visibility), 'visible');
       assert.deepEqual(await page.evaluate(() => window.__sources), [variant === 'standard' || variant === 'no-frame-callback' ? 'standard' : 'managed']);
       if (!standalone) {
+        assert.deepEqual(await page.locator('.focus-canvas').evaluate((canvas) => [canvas.width, canvas.height]),
+          [1280, 720], 'Grid peaking runs at HD despite a Full-HD decoded input');
+        assert.deepEqual(await page.evaluate(() => window.__focusUploads.at(-1)),
+          { width: 1280, height: 720, source: 'canvas' }, 'Downsample before the focus shader texture upload');
+        assert.equal(await page.locator('.focus-canvas').evaluate((canvas) => getComputedStyle(canvas).objectFit), 'contain');
         await page.waitForFunction(() => {
           const canvas = document.querySelector('.camera-histogram canvas');
           const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
@@ -217,6 +248,52 @@ try {
         camera.input_fps = camera.stream_fps = 15;
         camera.publisher_count = 1;
         await page.waitForFunction(hasHistogram, undefined, { timeout: 7000 });
+        if (variant === 'standard') {
+          camera.width = camera.height = 5064;
+          await page.getByText('5064 × 5064', { exact: true }).waitFor();
+          const square = await page.locator('.camera-frame').boundingBox();
+          assert.ok(Math.abs(square.width - square.height) < 2, 'Square source must have a square grid preview');
+          const count = streamRequests.length;
+          const detailResponse = page.waitForResponse((response) => response.url().includes('view=detail') && response.status() === 200);
+          await page.getByRole('button', { name: 'Enlarge Camera 1', exact: true }).click();
+          await detailResponse;
+          await page.getByRole('toolbar', { name: 'Detail view controls' }).waitFor();
+          await page.waitForFunction(() => document.querySelector('video').currentTime > .1);
+          await page.waitForFunction(() => {
+            const canvas = document.querySelector('.focus-canvas.active');
+            return canvas?.width === 1080 && canvas?.height === 1080;
+          });
+          assert.deepEqual(await page.evaluate(() => window.__focusUploads.at(-1)),
+            { width: 1080, height: 1080, source: 'video' }, 'Square detail peaking uses the square ROI directly');
+          const url = new URL(streamRequests.at(-1), 'http://localhost');
+          assert.equal(url.searchParams.get('view'), 'detail');
+          assert.ok(Number(url.searchParams.get('zoom')) > 4);
+          const detailCount = streamRequests.length;
+          await page.getByRole('button', { name: 'Fit', exact: true }).click();
+          const deadline = Date.now() + 2000;
+          while (roiUpdates.at(-1)?.get('zoom') !== '1') {
+            assert.ok(Date.now() < deadline, 'ROI control reaches the backend');
+            await page.waitForTimeout(50);
+          }
+          assert.equal(streamRequests.length, detailCount, 'ROI controls must not reconnect the stream');
+          await page.getByRole('button', { name: '1:1', exact: true }).click();
+          await page.waitForTimeout(200);
+          const beforePan = Number(roiUpdates.at(-1).get('x'));
+          await page.mouse.move(600, 700);
+          await page.mouse.down();
+          await page.mouse.move(450, 700, { steps: 6 });
+          await page.mouse.up();
+          const panDeadline = Date.now() + 2000;
+          while (Number(roiUpdates.at(-1).get('x')) <= beforePan) {
+            assert.ok(Date.now() < panDeadline, 'Dragging pans the backend ROI');
+            await page.waitForTimeout(50);
+          }
+          assert.equal(streamRequests.length, detailCount, 'Panning keeps the same video connection');
+          await page.keyboard.press('Escape');
+          assert.equal(await page.locator('.camera-frame.expanded').count(), 0);
+          assert.ok(streamRequests.length > count);
+          camera.width = 320; camera.height = 240;
+        }
       }
       assert.deepEqual(errors, []);
       console.log(`PASS: ${standalone ? 'standalone' : 'React'} ${variant}: visible video, decoded frames, focus overlay${standalone ? '' : ', histogram timeout/offline/recovery, focus toggle'}`);

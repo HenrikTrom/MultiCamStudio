@@ -14,6 +14,11 @@ const stages: Array<{ id: CalibrationStage; label: string }> = [
 const delayStorageKey = "multicamstudio-calibration-delay";
 const validDelay = (value: number) => Number.isInteger(value) && value >= 0 && value <= 300;
 
+function ReprojectionLegend({ colors }: { colors: Array<{ serial: string; color: string }> }) {
+  return <span className="reprojection-legend" aria-label="Reprojection camera colors">{colors.map(({ serial, color }) =>
+    <span key={serial}><i style={{ backgroundColor: color }} aria-hidden="true" />{serial}</span>)}</span>;
+}
+
 export default function CalibrationPage() {
   const { captureError } = useCameraService();
   const [status, setStatus] = useState<CalibrationStatus | null>(null);
@@ -109,6 +114,7 @@ export default function CalibrationPage() {
   const validationError = demoMode ? demoReadOnlyReason : captureError ? `Cannot run quick validation: ${captureError}` : "";
   const showCountdown = Boolean(status?.running && status.captureStartsAt != null && countdown && countdown > 0);
   const duplicatePreview = status?.result?.previewKind === "duplicate-markers";
+  const previewColors = !duplicatePreview ? status?.result?.report?.camera_colors ?? [] : [];
   return <div className="page">
     <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Calibration</h1>
       <p>Capture synchronized images, solve camera parameters, and validate against live ROS images.</p></div><CameraControls /></header>
@@ -159,12 +165,15 @@ export default function CalibrationPage() {
       <section className="surface preview-card">
         <div className="section-title"><div className="title-icon"><Image size={19} /></div><div><h2>Validation preview</h2><p>{duplicatePreview
           ? "Red boxes: duplicate marker IDs · Click the preview to enlarge"
-          : "Green: detected corners · Red: reprojected corners"}</p></div></div>
+          : status?.result?.report?.camera_colors?.length ? "Circles: detected · Colored crosses: reprojected" : "Green: detected corners · Red: reprojected corners"}</p></div></div>
         {previewMissing && demoMode ? <div className="validation-preview"><p>Add the calibrated board image configured in demo/config.json.</p></div> : status?.result?.resultAvailable && !status.running ? <button className={`validation-preview expandable${previewExpanded ? " fullscreen" : ""}`} onClick={() => setPreviewExpanded(!previewExpanded)}>
           <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${status.result.finishedAt ?? 0}`} alt={duplicatePreview
             ? "Validation camera images with duplicate marker IDs highlighted in red"
-            : "Calibration reprojection on the reference camera"} onError={() => setPreviewMissing(true)} />
+            : "Calibration reprojection for each camera"} onError={() => setPreviewMissing(true)} />
+          {previewExpanded && previewColors.length > 0 && <ReprojectionLegend colors={previewColors} />}
         </button> : <div className="validation-preview"><p>{running ? "Waiting for validation…" : "Run calibration or quick validation to check the result."}</p></div>}
+        {!duplicatePreview && !status?.running && status?.result?.resultAvailable && Boolean(status.result.report?.camera_colors?.length) &&
+          !previewExpanded && <ReprojectionLegend colors={previewColors} />}
         {status?.result && !status.running && !(demoMode && previewMissing) && <p className={status.result.success ? "settings-success" : "settings-error"} role="status">
           {status.result.success ? (demoMode ? "Saved calibration preview · UI demo" : "Calibration validation passed.") : status.result.error}
         </p>}

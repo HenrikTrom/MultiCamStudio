@@ -18,6 +18,33 @@ import numpy as np
 from ros_images import capture_synchronized
 from charuco_detector import create_detector
 
+REPROJECTION_COLORS = ("#ef767a", "#62b6ff", "#ffc857", "#ba9aff",
+                       "#53d4c2", "#f397cb", "#b3cf62", "#f5a45d")
+
+
+def save_reprojection_preview(images, observations, projected, output):
+    """Bound the presentation image; all validation math uses original pixels."""
+    columns = min(3, math.ceil(math.sqrt(len(images))))
+    rows = math.ceil(len(images) / columns)
+    first = next(iter(images.values()))
+    scale = min(1., (1920 // columns) / first.shape[1], (1080 // rows) / first.shape[0])
+    width, height = max(1, round(first.shape[1] * scale)), max(1, round(first.shape[0] * scale))
+    preview = np.zeros((height * rows, width * columns, 3), dtype=np.uint8)
+    legend = []
+    for index, (serial, image) in enumerate(images.items()):
+        color = REPROJECTION_COLORS[index % len(REPROJECTION_COLORS)]
+        bgr = tuple(int(color[offset:offset + 2], 16) for offset in (5, 3, 1))
+        tile = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        for observed, predicted in zip(observations[serial], projected[serial]):
+            cv2.circle(tile, tuple(np.round(observed * scale).astype(int)), 3, (235, 239, 237), 1)
+            cv2.drawMarker(tile, tuple(np.round(predicted * scale).astype(int)), bgr, cv2.MARKER_CROSS, 9, 1)
+        y, x = (index // columns) * height, (index % columns) * width
+        preview[y:y + height, x:x + width] = tile
+        legend.append({"serial": serial, "color": color})
+    if not cv2.imwrite(str(output / "back_projeced3d.jpg"), preview):
+        raise OSError("Could not save validation preview")
+    return legend
+
 
 def load_calibration(path, serials):
     document = json.loads(Path(path).read_text())
@@ -158,17 +185,13 @@ def validate(images, settings, calibration_file, output, threshold=5.0):
     serial = settings["main_cam_serial"]
     if serial not in images:
         raise ValueError("main_cam_serial must be a configured camera")
-    preview = images[serial].copy()
-    for observed, predicted in zip(observations[serial], projected[serial]):
-        cv2.circle(preview, tuple(np.round(observed).astype(int)), 4, (0, 255, 0), 1)
-        cv2.drawMarker(preview, tuple(np.round(predicted).astype(int)), (0, 0, 255), cv2.MARKER_CROSS, 14, 1)
-    if not cv2.imwrite(str(output / "back_projeced3d.jpg"), preview):
-        raise OSError("Could not save validation preview")
+    legend = save_reprojection_preview(images, observations, projected, output)
     values = np.concatenate(list(errors.values()))
     mean = float(np.mean(values))
     report = {"passed": mean <= threshold, "mean_reprojection_error_px": mean,
         "max_reprojection_error_px": float(np.max(values)), "threshold_px": threshold,
         "points": len(observations[serial]), "width": width, "height": height,
+        "camera_colors": legend,
         "per_camera_mean_px": {sn: float(np.mean(error)) for sn, error in errors.items()},
         "calibration_file": str(calibration_file)}
     (output / "validation.json").write_text(json.dumps(report, indent=2) + "\n")

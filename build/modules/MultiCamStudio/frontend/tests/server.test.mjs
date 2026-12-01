@@ -31,6 +31,10 @@ test('GUI startup, camera service calls, preview lifecycle, crash recovery and c
 import { createServer } from 'node:http';
 let online = true;
 const server = createServer((request, response) => {
+  if (request.url.startsWith('/api/cameras/0/roi?')) {
+    response.writeHead(200, {'Content-Type':'application/json'});
+    response.end(JSON.stringify({method:request.method,url:request.url})); return;
+  }
   if (request.url === '/api/fixture/offline') online = false;
   if (request.url === '/api/fixture/online') online = true;
   if (request.url === '/api/crash') { response.end('crashing'); setTimeout(() => process.exit(2), 10); return; }
@@ -68,6 +72,8 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   assert.equal((await fetch(base + '/..%2foutside.txt')).status, 404);
   await waitFor(async () => (await get('/healthz')).streaming);
   assert.equal((await get('/api/cameras')).cameras[0].input_fps, 60);
+  const roi = await post('/api/cameras/0/roi?session=test&x=0.25&y=0.75&zoom=3');
+  assert.deepEqual(await roi.json(), { method: 'POST', url: '/api/cameras/0/roi?session=test&x=0.25&y=0.75&zoom=3' });
   const stream = await fetch(base + '/api/cameras/0/stream');
   assert.equal(stream.headers.get('content-type'), 'application/x-flir-fmp4');
   const reader = stream.body.getReader();

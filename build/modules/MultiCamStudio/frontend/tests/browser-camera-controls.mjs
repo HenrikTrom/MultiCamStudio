@@ -371,9 +371,16 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-duplicate-markers-preview.png', fullPage: true });
   await diagnostic.click();
   calibration.result = { success: true, resultAvailable: true, finishedAt: 2,
-    report: { mean_reprojection_error_px: 0.2, points: 57 } };
-  await page.getByRole('img', { name: 'Calibration reprojection on the reference camera', exact: true }).waitFor();
-  assert.ok(await page.getByText('Green: detected corners · Red: reprojected corners', { exact: true }).isVisible());
+    report: { mean_reprojection_error_px: 0.2, points: 57,
+      camera_colors: [{ serial: '101', color: '#ef767a' }, { serial: '202', color: '#62b6ff' }] } };
+  await page.getByRole('img', { name: 'Calibration reprojection for each camera', exact: true }).waitFor();
+  const legend = page.getByLabel('Reprojection camera colors');
+  await legend.waitFor();
+  assert.deepEqual(await legend.locator('span').allTextContents(), ['101', '202']);
+  assert.deepEqual(await legend.locator('i').evaluateAll((dots) => dots.map((dot) => dot.style.backgroundColor)),
+    ['rgb(239, 118, 122)', 'rgb(98, 182, 255)']);
+  await page.screenshot({ path: '/artifacts/mccs-reprojection-legend.png', fullPage: true });
+  assert.ok(await page.getByText('Circles: detected · Colored crosses: reprojected', { exact: true }).isVisible());
   assert.ok(await page.getByText('Mean reprojection error: 0.20 px · 57 shared corners', { exact: true }).isVisible());
 
   await page.setViewportSize({ width: 1536, height: 1100 });

@@ -16,12 +16,15 @@ class PreviewTimeline {
     bool resumed;
   };
 
+  explicit PreviewTimeline(std::chrono::nanoseconds resumed_period = std::chrono::nanoseconds(33333334))
+      : resumed_period_(resumed_period) {}
+
   Sample advance(Clock::time_point now) {
     bool resumed = false;
     if (previous_) {
       const auto gap = now - *previous_;
       resumed = gap > std::chrono::seconds(2);
-      elapsed_ += resumed ? std::chrono::nanoseconds(33333334) : gap;
+      elapsed_ += resumed ? resumed_period_ : gap;
     }
     previous_ = now;
     return {std::chrono::duration_cast<std::chrono::microseconds>(elapsed_).count(),
@@ -31,6 +34,7 @@ class PreviewTimeline {
  private:
   std::optional<Clock::time_point> previous_;
   Clock::duration elapsed_{};
+  std::chrono::nanoseconds resumed_period_;
 };
 
 }  // namespace mccs

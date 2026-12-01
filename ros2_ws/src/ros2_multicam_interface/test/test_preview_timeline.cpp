@@ -1,6 +1,8 @@
 #include "ros2_multicam_interface/preview_timeline.hpp"
+#include "ros2_multicam_interface/preview_view.hpp"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -45,4 +47,44 @@ int main() {
           "Repeated camera stops must keep timestamps increasing and bounded");
 
   std::cout << "PASS: late startup, slow/irregular input, 20-hour stop, recovery, repeated stops\n";
+  mccs::PreviewTimeline ten_hz(100ms);
+  ten_hz.advance(now);
+  auto slow_resume = ten_hz.advance(now + 20h);
+  require(slow_resume.timestamp_us == 100000 && slow_resume.resumed,
+          "Resume duration must match a 10 Hz stream's MP4 packet duration");
+  mccs::PreviewView view;
+  auto geometry = mccs::preview_geometry(5064, 5064, view);
+  require(geometry.width == 720 && geometry.height == 720 && geometry.crop_width == 5064,
+          "Overview must preserve the whole square image within its pixel budget");
+  geometry = mccs::preview_geometry(3840, 2160, view);
+  require(geometry.width == 1280 && geometry.height == 720,
+          "Landscape overviews must fit HD, never Full HD");
+  view.detail = true; view.max_width = 1920; view.max_height = 1080; view.zoom = 5064. / 1080;
+  geometry = mccs::preview_geometry(5064, 5064, view);
+  require(geometry.crop_width == 1080 && geometry.crop_height == 1080 &&
+          geometry.width == 1080 && geometry.height == 1080 && geometry.scaled_width == 1080 && geometry.scaled_height == 1080,
+          "Native square detail must crop original pixels without changing aspect");
+  view.x = 0; view.y = 1;
+  geometry = mccs::preview_geometry(5064, 5064, view);
+  require(geometry.x == 0 && geometry.y == 3984, "Panning must clamp ROI at source edges");
+  view.zoom = 1;
+  geometry = mccs::preview_geometry(5064, 5064, view);
+  require(geometry.width == 1080 && geometry.height == 1080 && geometry.crop_width == 5064 &&
+          geometry.crop_height == 5064, "Fit must keep the original square aspect");
+  geometry = mccs::preview_geometry(2048, 1536, view);
+  require(geometry.width == 1440 && geometry.height == 1080, "4:3 detail must preserve 4:3");
+  view.zoom = 2048. / 1440;
+  geometry = mccs::preview_geometry(2048, 1536, view);
+  require(geometry.crop_width == 1440 && geometry.crop_height == 1080, "4:3 ROI must preserve 4:3 at native zoom");
+  geometry = mccs::preview_geometry(1536, 2048, view);
+  require(geometry.width == 810 && geometry.height == 1080 &&
+          std::abs(geometry.crop_width * 4 - geometry.crop_height * 3) <= 8,
+          "Portrait output and ROI must preserve portrait aspect within even-pixel rounding");
+  view.zoom = 1;
+  geometry = mccs::preview_geometry(1048, 768, view);
+  require(geometry.width == 1048 && geometry.height == 768, "Do not upscale smaller source images");
+  view.zoom = std::numeric_limits<double>::quiet_NaN();
+  try { mccs::preview_geometry(5064, 5064, view); throw std::runtime_error("Accepted invalid ROI"); }
+  catch (const std::invalid_argument&) {}
+  std::cout << "PASS: 25 MP overview, native ROI, edge panning, fit, small images, invalid controls\n";
 }

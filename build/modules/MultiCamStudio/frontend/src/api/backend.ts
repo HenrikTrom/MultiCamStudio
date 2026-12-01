@@ -235,7 +235,8 @@ export type CalibrationStatus = {
     coveragePercent: number; borderCoveragePercent: number }> } | null;
   result: { success: boolean; error: string; resultAvailable: boolean; finishedAt?: number;
     previewKind?: "duplicate-markers";
-    report?: { mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number } } | null;
+    report?: { mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number;
+      camera_colors?: Array<{ serial: string; color: string }> } } | null;
   logs: ProcessLogLine[];
 };
 export async function getCalibrationStatus(after = 0): Promise<CalibrationStatus> {

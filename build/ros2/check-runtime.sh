@@ -12,7 +12,7 @@ for tool in gcc g++ c++ make colcon npm npx; do
     exit 1
   fi
 done
-for program in camera_tab_ros2_web_streamer calibration_tab_ros2_image_recorder; do
+for program in camera_tab_ros2_web_streamer calibration_tab_ros2_image_recorder recording_tab_ros2_bag_recorder; do
   "/opt/mccs/ros2/lib/ros2_multicam_interface/$program" --help >/dev/null
 done
 python3 /opt/mccs/ros2/lib/ros2_multicam_interface/record_rosbag.py --help >/dev/null

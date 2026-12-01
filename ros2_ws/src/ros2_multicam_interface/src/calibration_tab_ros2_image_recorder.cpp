@@ -1,4 +1,5 @@
 #include "ros2_multicam_interface/synchronized_recorder.hpp"
+#include "ros2_multicam_interface/topic_worker.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <iomanip>
@@ -21,7 +22,6 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iostream>
 #include <limits>
 #include <mutex>
@@ -98,9 +98,17 @@ class Recorder : public rclcpp::Node {
       auto topic = topic_template;
       topic.replace(position, 8, ids_[index]);
       topics_.push_back(topic);
+      topic_workers_.push_back(std::make_unique<TopicWorker>(*this));
       subscriptions_.push_back(create_subscription<Image>(topic, rclcpp::SensorDataQoS().keep_last(1),
-          [this, index](Image::ConstSharedPtr image) { receive(index, std::move(image)); }));
+          [this, index](Image::ConstSharedPtr image) { receive(index, std::move(image)); },
+          topic_workers_.back()->options()));
     }
+  }
+  void start_processing() {
+    for (auto& worker : topic_workers_) worker->start([this](const std::exception& error) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (error_.empty()) error_ = std::string("ROS image worker: ") + error.what();
+    });
   }
   Json metadata(std::uint64_t frames, const std::string& status, const std::string& error = "") {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -259,6 +267,8 @@ class Recorder : public rclcpp::Node {
   std::int64_t period_ns_{0};
   std::uint64_t buffer_bytes_{0};
   double start_timeout_{15}, stall_timeout_{5};
+  // Join intake before releasing queues, synchronization state or subscriptions.
+  std::vector<std::unique_ptr<TopicWorker>> topic_workers_;
 };
 } // namespace
 
@@ -294,18 +304,8 @@ int run_recorder(int argc, char** argv, bool calibration, OutputFactory factory)
     }
     rclcpp::init(0, nullptr, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
     auto node = std::make_shared<Recorder>(config, output, calibration, std::move(factory));
-    rclcpp::executors::SingleThreadedExecutor executor;
-    executor.add_node(node);
-    auto worker = std::async(std::launch::async, [&] { return node->record(); });
-    try {
-      while (worker.wait_for(0ms) != std::future_status::ready) {
-        // Process every ready camera once. A small execution-time budget can
-        // starve later subscriptions when large RGB messages take time to read.
-        executor.spin_some();
-        std::this_thread::sleep_for(1ms);
-      }
-    } catch (...) { requested_stop.store(true); worker.wait(); throw; }
-    result = worker.get();
+    node->start_processing();
+    result = node->record();
   } catch (const std::exception& error) {
     event({{"event", "error"}, {"error", error.what()}});
   }

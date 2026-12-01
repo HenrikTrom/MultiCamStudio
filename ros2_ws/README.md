@@ -628,6 +628,21 @@ before encoding; this implementation does not upload full-size frames for CUDA
 resizing. Benchmark the intended camera rate, CPU, GPU and driver on each rig.
 The camera-to-ROS transport still carries full-resolution input at its source rate.
 
+Each incoming preview topic has a dedicated ROS executor and receiver thread,
+in addition to its existing encoder worker. Large image delivery on one camera
+therefore does not block reception from the other cameras. The same per-topic
+intake runs in synchronized PNG frame/calibration capture; timestamp matching and
+PNG writing run separately from those receivers. Subscription depth remains one
+and the PNG synchronization history keeps its existing byte budget.
+
+The Record tab's MCAP capture also uses one native ROS receiver thread per selected
+topic, including non-image topics and publishers that appear after recording
+starts. Serialized messages go into one shared rosbag2 writer with its asynchronous
+100 MiB double-buffered cache. Stop joins the receivers, flushes the cache, and
+writes normal MCAP/ROS bag metadata. The Python wrapper still provides the GUI's
+progress events and session manifest; `ROS_BAG_RECORDER_EXECUTABLE` can override
+the native executable next to `record_rosbag.py`.
+
 The stream API supports:
 
 - `GET /api/cameras/<index>/stream`: shared overview.
@@ -666,6 +681,16 @@ Its DDS test environment needs sufficient shared-memory segment capacity for
 77 MB messages. `--check-encoder libx264 5064 5064 8` exercises eight bounded overview
 encoders without ROS transport. These are correctness checks, not throughput
 benchmarks or substitutes for testing the target workstation.
+
+`test/test_topic_worker.cpp` verifies dedicated, stable thread identities,
+continued processing while another topic callback is blocked, exception reporting,
+and immediate idle shutdown; it runs as CTest `topic_worker`. The end-to-end
+`test/test_multicamera_threads.py` supplies four synthetic 2096 × 1476 RGB8 topics
+at up to 15 Hz while decoding all four previews, recording an MCAP bag, and saving
+three calibration PNG sets. It checks full-resolution pixels, source timestamp
+matching, bag contents, and graceful shutdown. Run it with the same container
+flags as the large-image regression below, replacing `test_preview_rigs.py` with
+`test_multicamera_threads.py` and selecting an image rebuilt with these changes.
 
 To run the large-image regression reproducibly in an existing development image:
 

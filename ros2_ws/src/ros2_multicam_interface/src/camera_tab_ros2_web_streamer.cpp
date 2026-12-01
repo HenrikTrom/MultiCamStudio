@@ -4,6 +4,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include "ros2_multicam_interface/preview_timeline.hpp"
 #include "ros2_multicam_interface/preview_view.hpp"
+#include "ros2_multicam_interface/topic_worker.hpp"
 #include <map>
 #include <cstring>
 #include <nlohmann/json.hpp>
@@ -695,6 +696,7 @@ class RosCameraBank : public rclcpp::Node {
     const auto config = Json::parse(input);
     camera_ids_ = config.at("serial_numbers").get<std::vector<std::string>>();
     if (camera_ids_.empty()) throw std::runtime_error("serial_numbers must not be empty");
+    invalid_warning_times_.resize(camera_ids_.size());
     const auto topic_template = env_or("ROS_IMAGE_TOPIC_TEMPLATE",
                                         "/grasshopper/camera_{serial}/image_raw");
     const auto serial_position = topic_template.find("{serial}");
@@ -716,6 +718,7 @@ class RosCameraBank : public rclcpp::Node {
       topics_.push_back(std::move(topic));
       // A depth-one best-effort subscription works with both best-effort and
       // reliable image publishers without queuing stale preview frames.
+      topic_workers_.push_back(std::make_unique<mccs::TopicWorker>(*this));
       subscriptions_.push_back(create_subscription<Image>(
           topics_.back(), rclcpp::SensorDataQoS().keep_last(1),
           [this, index](Image::ConstSharedPtr image) {
@@ -730,16 +733,29 @@ class RosCameraBank : public rclcpp::Node {
                 image->step < row_bytes || image->data.size() < required);
             channels_[index]->record_input(valid);
             if (!valid) {
-              RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-                  "Ignoring invalid image on %s: expected rgb8, positive even dimensions, "
-                  "step >= width*3 and data.size >= step*height", topics_[index].c_str());
+              // Throttle state belongs to this topic; ROS's macro uses a static
+              // timestamp shared by every invocation of this callback.
+              const auto now = Clock::now();
+              if (now - invalid_warning_times_[index] >= 5s) {
+                invalid_warning_times_[index] = now;
+                RCLCPP_WARN(get_logger(),
+                    "Ignoring invalid image on %s: expected rgb8, positive even dimensions, "
+                    "step >= width*3 and data.size >= step*height", topics_[index].c_str());
+              }
               return;
             }
             channels_[index]->submit(std::move(image));
-          }));
+          }, topic_workers_.back()->options()));
       spdlog::info("Camera {} subscribes to {} (sensor_msgs/msg/Image, rgb8)",
                    id, topics_.back());
     }
+  }
+
+  void start_processing() {
+    for (auto& worker : topic_workers_) worker->start([](const std::exception& error) {
+      spdlog::error("ROS image worker: {}", error.what());
+      running.store(false);
+    });
   }
 
   std::size_t size() const { return channels_.size(); }
@@ -767,7 +783,10 @@ class RosCameraBank : public rclcpp::Node {
   std::vector<std::string> camera_ids_;
   std::vector<std::string> topics_;
   std::vector<std::unique_ptr<Fmp4Channel>> channels_;
+  std::vector<Clock::time_point> invalid_warning_times_;
   std::vector<rclcpp::Subscription<Image>::SharedPtr> subscriptions_;
+  // Destroy workers first, while subscriptions and their channel state exist.
+  std::vector<std::unique_ptr<mccs::TopicWorker>> topic_workers_;
 };
 
 void put_u32_be(std::uint8_t* output, std::uint32_t value) {
@@ -1111,24 +1130,6 @@ class HttpWorkers {
   std::vector<Client> clients_;
 };
 
-class RosSpinner {
- public:
-  explicit RosSpinner(const std::shared_ptr<RosCameraBank>& cameras) {
-    executor_.add_node(cameras);
-    thread_ = std::thread([this] {
-      try { executor_.spin(); }
-      catch (const std::exception& error) {
-        spdlog::error("ROS executor: {}", error.what());
-        running.store(false);
-      }
-    });
-  }
-  ~RosSpinner() { executor_.cancel(); thread_.join(); }
- private:
-  rclcpp::executors::SingleThreadedExecutor executor_;
-  std::thread thread_;
-};
-
 // Exercise the real RGB -> encoded video -> fragmented MP4 path without ROS discovery,
 // physical cameras, disk output or HTTP clients. Encoder enumeration is not enough.
 int check_encoder(const std::string& encoder, int width, int height, int count) {
@@ -1216,7 +1217,7 @@ int main(int argc, char** argv) {
     spdlog::info("Requested preview encoder: {}", encoder);
     rclcpp::init(0, nullptr, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
     auto cameras = std::make_shared<RosCameraBank>(config_file, bitrate_mbit, encoder);
-    RosSpinner spinner(cameras);
+    cameras->start_processing();
     HttpWorkers clients;
 
     const int server = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);

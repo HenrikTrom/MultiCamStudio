@@ -24,9 +24,11 @@ def main():
     node = rclpy.create_node('mccs_bag_test')
     prefix = '/mccs_bag_test_' + str(os.getpid())
     image_topic, extra_topic, ignored_topic = prefix + '/camera', prefix + '/_selected', prefix + '/ignored'
+    late_topic = prefix + '/late'
     image_publisher = node.create_publisher(Image, image_topic, qos_profile_sensor_data)
     extra_publisher = node.create_publisher(String, extra_topic, 10)
     ignored_publisher = node.create_publisher(String, ignored_topic, 10)
+    late_publisher = None
     stop = threading.Event()
     def publish():
         while not stop.is_set():
@@ -37,6 +39,8 @@ def main():
             image_publisher.publish(image)
             extra_publisher.publish(String(data='selected'))
             ignored_publisher.publish(String(data='excluded'))
+            if late_publisher is not None:
+                late_publisher.publish(String(data='late'))
             stop.wait(0.03)
     worker = threading.Thread(target=publish)
     worker.start()
@@ -47,7 +51,7 @@ def main():
         assert {image_topic, extra_topic, ignored_topic} <= topics, topics
         with tempfile.TemporaryDirectory(prefix='mccs-rosbag-') as directory:
             output = Path(directory) / '2026-11-27-16-56-23'
-            process = subprocess.Popen([sys.executable, script, '--output', str(output), '--topics', image_topic, extra_topic],
+            process = subprocess.Popen([sys.executable, script, '--output', str(output), '--topics', image_topic, extra_topic, late_topic],
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             lines = []
             # Read incrementally so readiness is visible before the recorder exits.
@@ -62,6 +66,11 @@ def main():
             while not all(publisher.get_subscription_count() for publisher in [image_publisher, extra_publisher]):
                 assert process.poll() is None and time.monotonic() < deadline, ''.join(lines)
                 rclpy.spin_once(node, timeout_sec=0.05)
+            # Selected topics must also be discovered after recording starts.
+            late_publisher = node.create_publisher(String, late_topic, 10)
+            while not late_publisher.get_subscription_count():
+                assert process.poll() is None and time.monotonic() < deadline, ''.join(lines)
+                rclpy.spin_once(node, timeout_sec=0.05)
             time.sleep(1)
             process.send_signal(signal.SIGTERM)
             assert process.wait(timeout=25) == 0, ''.join(lines)
@@ -71,7 +80,7 @@ def main():
             bag = rosbag2_py.SequentialReader()
             bag.open(rosbag2_py.StorageOptions(uri=str(output), storage_id='mcap'), rosbag2_py.ConverterOptions('', ''))
             recorded = {entry.name for entry in bag.get_all_topics_and_types()}
-            assert recorded == {image_topic, extra_topic}, recorded
+            assert recorded == {image_topic, extra_topic, late_topic}, recorded
             counts = {name: 0 for name in recorded}
             while bag.has_next():
                 name, data, timestamp = bag.read_next()
@@ -82,13 +91,13 @@ def main():
                     assert image.width == 8 and bytes(image.data) == bytes([17, 43, 201]) * 48
                     assert image.header.stamp.sec > 0
                 else:
-                    assert deserialize_message(data, String).data == 'selected'
+                    assert deserialize_message(data, String).data == ('late' if name == late_topic else 'selected')
             assert min(counts.values()) > 5, counts
             previous = (output / 'metadata.yaml').read_bytes()
             repeated = subprocess.run([sys.executable, script, '--output', str(output), '--topics', image_topic],
                                       capture_output=True, timeout=10)
             assert repeated.returncode != 0 and (output / 'metadata.yaml').read_bytes() == previous
-            print('PASS: discovered topics; selected camera and extra topic recorded as MCAP; unselected topic excluded; exact source messages; graceful stop; no overwrite', counts)
+            print('PASS: discovered topics; selected camera, extra and late topics recorded as MCAP; unselected topic excluded; exact source messages; graceful stop; no overwrite', counts)
     finally:
         if process and process.poll() is None:
             process.send_signal(signal.SIGTERM)

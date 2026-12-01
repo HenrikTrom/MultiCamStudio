@@ -61,8 +61,9 @@ def record(output, topics):
             raise ValueError('Recording directory already exists; wait for the next second')
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, lambda *_: stop.set())
-        command = ['ros2', 'bag', 'record', '--storage', 'mcap', '--output', str(output),
-                   '--disable-keyboard-controls', '--include-hidden-topics', '--topics', *dict.fromkeys(topics)]
+        executable = os.environ.get('ROS_BAG_RECORDER_EXECUTABLE',
+                                    str(Path(__file__).with_name('recording_tab_ros2_bag_recorder')))
+        command = [executable, str(output), *dict.fromkeys(topics)]
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, bufsize=1)
         def logs():

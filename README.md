@@ -44,7 +44,7 @@ application build commands at startup.
 * Publish latest intrinsic calibration as ROS2 camera info topic.
 * Record ROSBAGs
 * Record synchronized multi-views as PNGs.
-* Works with high resolution, high framerate image topics.
+* Works with high resolution (5064x5064p @ 5cams) and high framerates (2096x1436p, 100fps @ 7cams)
 * Tested and reproduced in various configurations.
 
 #### Coming soon

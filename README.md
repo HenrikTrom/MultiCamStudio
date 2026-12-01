@@ -2,7 +2,7 @@
 
 A user friendly browser GUI for calibrating and setting up multi-camera setups. Uses ROS 2 Jazzy camera images, can recording ROS bags and synchronized PNGs.
 
-[GitHub Pages UI demo](https://henriktrom.github.io/MultiCamStudio/)
+[Demo](https://henriktrom.github.io/MultiCamStudio/)
 
 [Documentation](https://henriktrom.github.io/MultiCamStudio/docs/)
 

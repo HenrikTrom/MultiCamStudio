@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: >-
+  Attribution and citation are required under the project's LICENSE.
+  Cite MultiCam Control Studio using this metadata and identify the version
+  or commit used when available.
+type: software
+title: "MultiCam Control Studio (MCCS)"
+authors:
+  - family-names: Trommer
+    given-names: Henrik
+repository-code: "https://github.com/HenrikTrom/MultiCamStudio"
+url: "https://henriktrom.github.io/MultiCamStudio/"
+license-url: "https://github.com/HenrikTrom/MultiCamStudio/blob/ros2-jazzy/LICENSE"
+abstract: >-
+  A browser-based platform for inspecting ROS 2 camera images, recording
+  synchronized multi-camera data, and calibrating and validating camera rigs.
+keywords:
+  - multi-camera
+  - calibration
+  - ROS 2
+  - research software

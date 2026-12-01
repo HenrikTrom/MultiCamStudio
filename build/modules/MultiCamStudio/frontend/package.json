@@ -2,6 +2,7 @@
   "name": "opencv-web-gui",
   "private": true,
   "version": "0.1.0",
+  "license": "LicenseRef-MCCS-Attribution-Citation-1.0",
   "type": "module",
   "scripts": {
     "test:recorder": "node --test tests/workflows.test.mjs",

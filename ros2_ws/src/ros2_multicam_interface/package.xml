@@ -4,7 +4,7 @@
   <version>0.1.0</version>
   <description>ROS 2 browser previews, topic recording and synchronized PNG capture for MultiCamStudio.</description>
   <maintainer email="henrik.trommer@uni-goettingen.de">Henrik Trommer</maintainer>
-  <license>LicenseRef-Unspecified</license>
+  <license>LicenseRef-MCCS-Attribution-Citation-1.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>

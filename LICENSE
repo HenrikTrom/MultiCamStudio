@@ -1,0 +1,75 @@
+MCCS Attribution and Citation License
+Version 1.0
+
+SPDX-License-Identifier: LicenseRef-MCCS-Attribution-Citation-1.0
+
+Copyright (c) 2026 Henrik Trommer
+
+1. Scope
+
+This license applies to the original MultiCam Control Studio software,
+documentation, and other original project materials in this repository to
+the extent that Henrik Trommer holds the rights to license them (the
+"Software"). Separately licensed components and third-party materials are
+excluded and remain subject to their own licenses and notices.
+
+2. Permission
+
+You may use, copy, modify, combine, publish, and redistribute the Software,
+including modified versions, for research, educational, personal, and
+commercial purposes, without paying a license fee, provided that you comply
+with the attribution and citation conditions below.
+
+3. Attribution and citation conditions
+
+a. Retain this license and the copyright notice in all copies or substantial
+   portions of the Software that you redistribute. For binary distributions,
+   include them in the accompanying documentation or other distributed
+   materials.
+
+b. Any public work that substantially uses, incorporates, or modifies the
+   Software, or presents results obtained using the Software, must credit
+   Henrik Trommer and cite MultiCam Control Studio. This includes research
+   papers, theses, reports, presentations, datasets, software distributions,
+   and websites.
+
+   The citation must identify:
+
+   - Author: Henrik Trommer
+   - Project: MultiCam Control Studio (MCCS)
+   - Repository: https://github.com/HenrikTrom/MultiCamStudio
+
+   Identify the version or commit used when that information is available.
+   Any citation style is acceptable if it includes these details. Citation
+   metadata is provided in CITATION.cff.
+
+c. Place the citation where users or readers can reasonably find it, such
+   as a references section, acknowledgments, accompanying documentation,
+   or an accessible About, Help, or Credits page. A citation in one such
+   location is sufficient; it need not appear on every screen or image.
+
+d. Clearly identify substantive modifications when redistributing a
+   modified version. Do not remove the required original attribution or
+   imply that Henrik Trommer endorses your modifications or your work.
+
+4. Third-party rights
+
+This license does not replace the licenses of dependencies, submodules, or
+other separately licensed materials. Preserve their notices and comply
+with their terms. This license grants no trademark rights or permission
+to imply endorsement by the copyright holder.
+
+5. Warranty and liability
+
+The Software is supplied "as is". To the fullest extent allowed by applicable
+law, the copyright holder and contributors provide no warranties, whether
+express or implied, including warranties of fitness for a particular purpose,
+merchantability, accuracy, or non-infringement.
+
+To the fullest extent allowed by applicable law, the copyright holder and
+contributors are not liable for losses or damages arising from the Software
+or its use, including lost data, lost profits, interrupted operations, or
+direct or indirect damage, regardless of the legal basis of the claim.
+
+This is a custom license. Its identifier does not indicate approval by the
+Open Source Initiative or inclusion in the SPDX License List.

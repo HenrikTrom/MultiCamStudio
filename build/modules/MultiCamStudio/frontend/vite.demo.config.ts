@@ -16,6 +16,9 @@ export default defineConfig({
     name: "demo-data",
     writeBundle() {
       cpSync(`${demo}data`, `${demo}dist/data`, { recursive: true });
+      for (const name of ["LICENSE", "CITATION.cff"]) {
+        cpSync(fileURLToPath(new URL(`../../../../${name}`, import.meta.url)), `${demo}dist/${name}`);
+      }
     },
   }],
   resolve: {

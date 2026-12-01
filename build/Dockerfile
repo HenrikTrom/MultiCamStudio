@@ -49,6 +49,7 @@ RUN curl -fL --retry 3 https://codeload.github.com/opencv/opencv/tar.gz/refs/tag
 
 # Optional workspace for iterative colcon builds. Never used at normal startup.
 FROM python-runtime AS devel-base
+COPY LICENSE CITATION.cff /opt/mccs/licenses/MultiCamStudio/
 COPY --from=opencv-builder /opt/mccs/opencv/ /opt/mccs/opencv/
 ENV CMAKE_PREFIX_PATH=/opt/mccs/opencv LD_LIBRARY_PATH=/opt/mccs/opencv/lib
 COPY --from=node-base /usr/local/bin/node /usr/local/bin/node
@@ -121,6 +122,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 
 FROM production-base AS runtime
+COPY LICENSE CITATION.cff /opt/mccs/licenses/MultiCamStudio/
 COPY --from=python-runtime /opt/mccs/python/ /opt/mccs/python/
 ENV LD_LIBRARY_PATH=/opt/mccs/opencv/lib CALIBRATION_DATA=/home/docker/workspace/data
 COPY --from=frontend-builder /usr/local/bin/node /usr/local/bin/node

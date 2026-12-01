@@ -35,6 +35,12 @@ and interface requirements, practical tutorials, and hardware configurations.
 
    hardware
 
+.. toctree::
+   :caption: Project
+   :maxdepth: 1
+
+   licensing
+
 About the demo
 --------------
 

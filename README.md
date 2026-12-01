@@ -37,7 +37,7 @@ application build commands at startup.
 * Quick validation of previous calibration.
 * Focus peaking to help focusing manual lenses.
 * Live Multi-Scene Preview. Observe the entire setup from all angles.
-* Mobile access supports manual lens setups.
+* Web access on mobile platforms supports, setting up setups with manual lenses.
 * Pattern heatmaps. Understand what part of the image is covered during calibration.
 * Handels marker dublicate detections. 
 * Export calibration as JSON to clipboard.

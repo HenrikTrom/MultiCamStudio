@@ -6,10 +6,6 @@ A user friendly browser GUI for calibrating and setting up multi-camera setups. 
 
 [Documentation](https://henriktrom.github.io/MultiCamStudio/docs/)
 
-
-![Overview](/content/output.gif)
-
-
 ```sh
 git clone https://github.com/HenrikTrom/MultiCamStudio.git
 cd MultiCamStudio

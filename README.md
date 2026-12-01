@@ -1,25 +1,11 @@
 # MultiCam Control Studio ROS2
 
-A browser GUI for viewing ROS 2 Jazzy camera images, recording ROS bags and synchronized PNGs,
-and calibrating multi-camera setups.
+A user friendly browser GUI for calibrating and setting up multi-camera setups. Uses ROS 2 Jazzy camera images, can recording ROS bags and synchronized PNGs.
 
 [GitHub Pages UI demo](https://henriktrom.github.io/MultiCamStudio/)
 
 [Documentation](https://henriktrom.github.io/MultiCamStudio/docs/)
 
-## License and citation
-
-You may use, modify, and redistribute MCCS, including for commercial purposes,
-under the custom [MCCS Attribution and Citation License](LICENSE). Public work
-using MCCS or presenting results obtained with it must credit **Henrik Trommer**
-and cite the project:
-
-> Henrik Trommer. *MultiCam Control Studio (MCCS).* https://github.com/HenrikTrom/MultiCamStudio
-
-Include the version or commit used when available. Machine-readable citation
-metadata is provided in [CITATION.cff](CITATION.cff). Redistributed copies must
-retain the license and copyright notice. Third-party components retain their
-own licenses. This is a custom license with a mandatory citation condition.
 
 ![Overview](/content/output.gif)
 
@@ -55,8 +41,28 @@ docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml up -d --build -
 docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu
 ```
 
-<!-- used in ... projects -->
-<!-- EU - funded -->
-<!-- if you find helpful, a star helps others to find this repo -->
-<!-- if you use it in research, please use this citation -->
-<!-- also Id be happy to link a photo of you multi-camera setup in this description -->
+|  |  |
+|:---:|:---:|
+| <img src="docs/images/Streamer.png" width="350" alt="Streamer" width="350" alt="Camera setup"> | <img src="docs/images/calib-tutorial03.svg" width="350" alt="Streamer"> |
+| <img src="docs/images/doublicate.png" width="350" alt="Research setup"> | <img src="docs/images/cam19421325.svg" width="350" alt="ROS visualization"> |
+| <img src="docs/images/TUC2.png" width="350" alt="Research setup"> | <img src="docs/images/SetupNew.jpg" width="350" alt="ROS visualization"> |
+| <img src="docs/images/IMG_4839.jpg" width="350" alt="Research setup"> | <img src="docs/images/rviz.png" width="350" alt="ROS visualization"> |
+
+
+
+## License and citation
+
+You may use, modify, and redistribute MCCS, including for commercial purposes,
+under the custom [MCCS Attribution and Citation License](LICENSE). Public work
+using MCCS or presenting results obtained with it must credit **Henrik Trommer**
+and cite the project:
+
+```bibtex
+@misc{trommer2026mccs,
+  author       = {Trommer, Henrik},
+  title        = {{MultiCam Control Studio (MCCS)}},
+  year         = {2026},
+  howpublished = {\url{https://github.com/HenrikTrom/MultiCamStudio}},
+  note         = {Software}
+}
+```

@@ -51,6 +51,11 @@ application build commands at startup.
 * Works with high resolution, high framerate image topics.
 * Tested and reproduced in various configurations.
 
+#### Coming soon
+
+* Color Calibration
+* Single intrinsic calibraion
+
 |  |  |
 |:---:|:---:|
 | <img src="docs/images/Streamer.png" width="350" alt="Streamer" width="350" alt="Camera setup"> | <img src="docs/images/calib-tutorial03.svg" width="350" alt="Streamer"> |

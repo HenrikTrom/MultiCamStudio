@@ -200,3 +200,43 @@ The installed node can also be started manually with
 ``--calibration-file``, it uses the latest-calibration index and respects its
 failed-validation block. Use ``--help`` for settings-file, unit-scale, frame-prefix,
 and publication-rate arguments.
+
+Publish camera intrinsics and distortion
+----------------------------------------
+
+Enable the independent ``mccs_calibration_camera_info`` node in ``.env``:
+
+.. code-block:: ini
+
+   PUBLISH_CALIBRATION_CAMERA_INFO=true
+   CALIBRATION_CAMERA_INFO_TOPIC_BASE=/mccs/calibration/info
+   CALIBRATION_CAMERA_INFO_RATE_HZ=10
+
+After rebuilding/recreating the container, each configured camera publishes a
+standard ``sensor_msgs/msg/CameraInfo`` message on
+``<base>/camera_<serial>``; for example,
+``/mccs/calibration/info/camera_19037266``. The ``camera_`` token makes numeric
+serial numbers valid ROS topic names. Changing the base keeps these topics
+separate from camera vendors' own camera-info topics.
+
+Messages contain the original calibration width/height, intrinsic matrix ``K``,
+distortion coefficients ``D`` and model, identity rectification ``R``, and
+monocular projection ``P = [K | 0]``. The current solver's five coefficients use
+``plumb_bob``; eight coefficients support ``rational_polynomial``. Four-coefficient
+``equidistant`` data requires an explicit ``distortion_model`` in the calibration.
+No stereo rectification is inferred from extrinsics. Binning and ROI remain at
+their full-resolution defaults; preview resizing and zoom do not change these
+parameters.
+
+Frame IDs use ``CALIBRATION_TF_FRAME_PREFIX`` just like TF, even if TF publishing
+is disabled. Timestamps identify publication time, not the acquisition time of a
+particular image. Consumers requiring image-synchronized camera info need to
+pair the calibration with their image publisher's acquisition timestamps.
+
+This flag defaults to ``false`` and is independent of ``PUBLISH_CALIBRATION_TF``.
+The node starts with the latest validated calibration, restarts after successful
+calibration or quick validation, and stops after failed quick validation. Both
+publishers share the persistent validation block, so a restart cannot resume
+either one until validation succeeds. Logs and the status API's ``cameraInfo``
+object report publisher state and errors. The installed executable is
+``ros2 run ros2_multicam_interface publish_calibration_camera_info.py``.

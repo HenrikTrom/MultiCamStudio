@@ -7,10 +7,10 @@ import math
 import os
 from pathlib import Path
 import re
-import signal
 import sys
 
 import numpy as np
+from calibration_publishing import latest_calibration, spin_publisher
 
 
 @dataclass(frozen=True)
@@ -92,16 +92,6 @@ def load_transforms(settings, calibration, translation_scale=.001, prefix='camer
     return transforms
 
 
-def latest_calibration(data_root):
-    index = json.loads((Path(data_root) / 'calibration/latest.json').read_text())
-    if index.get('tf_allowed') is False:
-        raise ValueError('Transform publication is blocked after failed quick validation')
-    path = index.get('calibration')
-    if not path or not Path(path).is_file():
-        raise ValueError('No published calibration is available')
-    return Path(path)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--settings-file', default=os.getenv('CAMERA_CALIBRATION_FILE',
@@ -113,10 +103,7 @@ def main():
     # Keep --help usable during runtime checks, before importing ROS modules.
     if '--help' in sys.argv[1:]:
         parser.parse_args()
-    import rclpy
-    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
-    from rclpy.signals import SignalHandlerOptions
     from rclpy.utilities import remove_ros_args
     from geometry_msgs.msg import TransformStamped
     from tf2_ros import TransformBroadcaster
@@ -151,31 +138,8 @@ def main():
                 message.header.stamp = stamp
             self.broadcaster.sendTransform(self.messages)
 
-    # Stop spinning before destroying the ROS context. The default asynchronous
-    # SIGTERM shutdown can otherwise invalidate an in-progress TF timer/wait set.
-    stopping = False
-    def request_stop(_signum, _frame):
-        nonlocal stopping
-        stopping = True
-    previous_handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
-    node = None
-    try:
-        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-        node = Publisher()
-        print(json.dumps({'event': 'ready', 'calibration': str(path), 'transforms': len(transforms),
-                          'parent': transforms[0].parent, 'rate_hz': args.rate}), flush=True)
-        while not stopping and rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=.1)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        if node is not None:
-            node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
-        for sig, handler in previous_handlers.items():
-            signal.signal(sig, handler)
-    return 0
+    return spin_publisher(Publisher, {'calibration': str(path), 'transforms': len(transforms),
+                                    'parent': transforms[0].parent, 'rate_hz': args.rate})
 
 
 if __name__ == '__main__':

@@ -18,6 +18,7 @@ done
 python3 /opt/mccs/ros2/lib/ros2_multicam_interface/record_rosbag.py --help >/dev/null
 python3 /opt/mccs/ros2/lib/ros2_multicam_interface/camera_control.py --help >/dev/null
 python3 /opt/mccs/ros2/lib/ros2_multicam_interface/publish_calibration_tf.py --help >/dev/null
+python3 /opt/mccs/ros2/lib/ros2_multicam_interface/publish_calibration_camera_info.py --help >/dev/null
 /opt/mccs/python/bin/python3 /opt/mccs/ros2/lib/ros2_multicam_interface/calibration_heatmaps.py --help >/dev/null
 ros2 bag record --help >/dev/null
 test ! -e /opt/mccs/ros2/lib/ros2_multicam_interface/recording_tab_ros2_image_recorder
@@ -36,6 +37,8 @@ node --check /opt/mccs/web/server/network.mjs
 node --check /opt/mccs/web/server/camera-control.mjs
 node --check /opt/mccs/web/server/workflows.mjs
 node --check /opt/mccs/web/server/calibration-tf.mjs
+node --check /opt/mccs/web/server/calibration-camera-info.mjs
+node --check /opt/mccs/web/server/calibration-publisher.mjs
 test -s /opt/mccs/web/dist/index.html
 test -s /opt/mccs/calibration/source/cfg/CameraCalibrationSettings.schema.json
 /opt/mccs/python/bin/python3 - <<'PY'
@@ -43,7 +46,7 @@ import cv2
 import numpy
 import rclpy
 import rosbag2_py
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, CameraInfo
 from std_srvs.srv import SetBool
 from tf2_ros import TransformBroadcaster
 from geometry_msgs.msg import TransformStamped

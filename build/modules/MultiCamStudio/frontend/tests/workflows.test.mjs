@@ -57,6 +57,9 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   const calibrationTfScript = await mock('tf-publisher', `
     console.log(JSON.stringify({event:'ready',transforms:1,parent:'camera_101_optical_frame'}));
     process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);`);
+  const calibrationCameraInfoScript = await mock('camera-info-publisher', `
+    console.log(JSON.stringify({event:'ready',cameras:2,topics:['/mccs/calibration/info/camera_101','/mccs/calibration/info/camera_202']}));
+    process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);`);
   const preview = await mock('preview', `import {createServer} from 'node:http';
     let online=2;
     const server=createServer((request,response)=>{
@@ -122,7 +125,8 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     dataRoot: data, bagRecorder: recorder, captureExecutable: capture, calibratorExecutable: calibrator,
     now: () => frozenClock ?? new Date(1795794000000 + clock++ * 1000),
     topicDiscovery: async () => [{ name: '/imu', types: ['sensor_msgs/msg/Imu'] }],
-    python: process.execPath, validator, heatmapScript, publishCalibrationTf: true, calibrationTfScript });
+    python: process.execPath, validator, heatmapScript, publishCalibrationTf: true, calibrationTfScript,
+    publishCalibrationCameraInfo: true, calibrationCameraInfoScript });
   context.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const get = async (path) => (await fetch(base + path)).json();
@@ -215,6 +219,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   }
   await writeFile(configPath, JSON.stringify(config));
   let transformPid = null;
+  let cameraInfoPid = null;
   for (let index = 0; index < 2; index++) {
     const requestedAt = Date.now();
     assert.equal((await post('/local-api/calibration/run', { delaySeconds: index === 0 ? 1 : 0 })).status, 202);
@@ -235,6 +240,10 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal(state.transforms.running, true);
     assert.notEqual(state.transforms.pid, transformPid, 'A full calibration relaunches the TF node');
     transformPid = state.transforms.pid;
+    assert.equal(state.cameraInfo.enabled, true);
+    assert.equal(state.cameraInfo.running, true);
+    assert.notEqual(state.cameraInfo.pid, cameraInfoPid, 'A full calibration relaunches the camera-info node');
+    cameraInfoPid = state.cameraInfo.pid;
     assert.equal(state.result.resultAvailable, true);
     assert.deepEqual(Object.values(state.stages), ['success', 'success', 'success']);
     assert.deepEqual(state.heatmaps.cameras.map((camera) => camera.serial), config.serial_numbers);
@@ -261,33 +270,41 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal((await fetch(base + '/local-api/calibration/result')).status, 200);
   assert.equal((await fetch(base + '/local-api/calibration/latest-json', { method: 'HEAD' })).status, 200);
   // A fresh container publishes the saved calibration without image acquisition.
-  for (const enabled of [true, false]) {
+  for (const [enabled, infoEnabled] of [[true, true], [false, true], [true, false], [false, false]]) {
     const restored = createWorkflows({ config: configPath, dataRoot: data,
-      publishCalibrationTf: enabled, calibrationTfScript, python: process.execPath });
+      publishCalibrationTf: enabled, calibrationTfScript, python: process.execPath,
+      publishCalibrationCameraInfo: infoEnabled, calibrationCameraInfoScript });
     const server = createHttpServer((request, response) => {
       const url = new URL(request.url, 'http://localhost');
       void restored.handle(request, response, url.pathname, url);
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
-    let restoredPid;
+    let restoredPid, restoredInfoPid;
     try {
       const status = await (await fetch(`http://127.0.0.1:${server.address().port}/local-api/calibration/status`)).json();
       assert.equal(status.transforms.enabled, enabled);
       assert.equal(status.transforms.running, enabled);
       if (enabled) assert.equal(status.transforms.calibration, publishedPath);
       restoredPid = status.transforms.pid;
+      assert.equal(status.cameraInfo.enabled, infoEnabled);
+      assert.equal(status.cameraInfo.running, infoEnabled, 'Camera info does not depend on the TF flag');
+      if (infoEnabled) assert.equal(status.cameraInfo.calibration, publishedPath);
+      restoredInfoPid = status.cameraInfo.pid;
     } finally {
       await restored.close();
       server.closeAllConnections();
       await new Promise((done) => server.close(done));
     }
     if (restoredPid) assert.throws(() => process.kill(restoredPid, 0), { code: 'ESRCH' }, 'Container shutdown stops TF');
+    if (restoredInfoPid) assert.throws(() => process.kill(restoredInfoPid, 0), { code: 'ESRCH' }, 'Container shutdown stops camera info');
   }
   // Quick validation ignores the capture delay, even if a client supplies one.
   assert.equal((await post('/local-api/calibration/validate', { delaySeconds: 300 })).status, 202);
   const quick = await finished();
   assert.equal(quick.transforms.running, true);
   assert.notEqual(quick.transforms.pid, transformPid, 'Successful quick validation relaunches the TF node');
+  assert.equal(quick.cameraInfo.running, true);
+  assert.notEqual(quick.cameraInfo.pid, cameraInfoPid, 'Successful quick validation relaunches camera info');
   assert.equal(quick.result.success, true);
   assert.equal(quick.captureStartsAt, null);
   assert.equal(quick.stages.capture, 'pending');
@@ -300,6 +317,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal((await post(`/local-api/calibration/${action}`, { delaySeconds: 0 })).status, 202);
     const conflict = await finished();
     assert.equal(conflict.transforms.running, false, 'Failed quick validation stops TF; a failed full calibration cannot unblock it');
+    assert.equal(conflict.cameraInfo.running, false, 'Failed quick validation stops camera info too');
     assert.equal(conflict.result.success, false);
     assert.equal(conflict.result.resultAvailable, true);
     assert.equal(conflict.result.previewKind, 'duplicate-markers');
@@ -311,10 +329,12 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.equal(await preview.text(), 'duplicate marker preview');
     const index = JSON.parse(await readFile(join(data, 'calibration/latest.json')));
     assert.equal(index.tf_allowed, false);
+    assert.equal(index.publishers_allowed, false);
     assert.equal(index.calibration, publishedPath, 'Duplicate markers must not publish a failed candidate');
     assert.equal(index.preview, join(conflict.sessionDirectory, 'validation/duplicate_markers.jpg'));
     const restored = createWorkflows({ config: configPath, dataRoot: data,
-      publishCalibrationTf: true, calibrationTfScript, python: process.execPath });
+      publishCalibrationTf: false, calibrationTfScript, python: process.execPath,
+      publishCalibrationCameraInfo: true, calibrationCameraInfoScript });
     const server = createHttpServer((request, response) => {
       const url = new URL(request.url, 'http://localhost');
       void restored.handle(request, response, url.pathname, url);
@@ -324,6 +344,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
       const url = `http://127.0.0.1:${server.address().port}/local-api/calibration/`;
       const status = await (await fetch(url + 'status')).json();
       assert.equal(status.transforms.running, false, 'A restart must preserve the failed-validation block');
+      assert.equal(status.cameraInfo.running, false, 'The validation block also applies with only camera info enabled');
       assert.equal(status.result.previewKind, 'duplicate-markers');
       assert.equal(await (await fetch(url + 'result')).text(), 'duplicate marker preview');
     } finally {
@@ -336,6 +357,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   await post('/local-api/calibration/validate');
   const recovered = await finished();
   assert.equal(recovered.transforms.running, true, 'Successful validation restores TF publication');
+  assert.equal(recovered.cameraInfo.running, true, 'Successful validation restores camera-info publication');
   assert.equal(recovered.result.success, true);
   assert.equal(recovered.result.previewKind, undefined);
   assert.equal(await (await fetch(base + '/local-api/calibration/result')).text(), 'preview');

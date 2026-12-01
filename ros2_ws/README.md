@@ -448,6 +448,16 @@ after a successful calibration or quick validation, and stops after a failed
 quick validation. The validation block persists across container restarts until
 a successful calibration or validation clears it. The default is disabled.
 
+`PUBLISH_CALIBRATION_CAMERA_INFO=true` independently enables
+`mccs_calibration_camera_info`. It publishes standard `sensor_msgs/CameraInfo`
+messages at 10 Hz under
+`CALIBRATION_CAMERA_INFO_TOPIC_BASE=/mccs/calibration/info`, one topic per camera:
+`<base>/camera_<serial>`. `CALIBRATION_CAMERA_INFO_RATE_HZ` adjusts the rate.
+Messages preserve full-resolution intrinsics and distortion; `R` is identity and
+`P` is `[K | 0]`. This node shares TF's restart, failed-validation stop, and
+persistent blocking behavior. It uses the same optical frame prefix and
+publication-time timestamps, rather than image-acquisition timestamps.
+
 Frames are `camera_<serial>_optical_frame`, with `main_cam_serial` as their parent.
 Set `CALIBRATION_TF_TRANSLATION_SCALE` to convert the board's physical unit into
 metres (default `0.001`, for millimetres). `CALIBRATION_TF_FRAME_PREFIX` defaults to
@@ -477,6 +487,13 @@ It checks pose direction with a nonidentity reference, metre conversion,
 quaternions at 180 degrees, invalid matrices, persistent validation blocking,
 real `/tf` messages, process replacement, and graceful shutdown. The web tests
 also cover publication after calibration and stop/recovery after validation.
+
+Camera-info conversion tests run with
+`python3 ros2_ws/src/ros2_multicam_interface/test/test_calibration_camera_info.py`.
+For real ROS messages, run the same Docker test command with
+`MCCS_TEST_ROS_CAMERA_INFO=1` and `/tests/test_calibration_camera_info.py` instead.
+These tests verify per-camera topics, full-resolution metadata, distortion
+models, calibration replacement, independent publication without TF, and stop.
 
 ### Recorded corner coverage heatmaps
 

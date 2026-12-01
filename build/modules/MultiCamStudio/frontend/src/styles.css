@@ -292,14 +292,16 @@ button { cursor: pointer; }
 .calibration-delay .recorder-note { margin: 0; }
 .primary-button.capture-button:disabled,.record-button.capture-button:disabled { background: #e7e9eb; color: #8b9095; border-color: #dce0e3; opacity: .65; cursor: default; }
 .theme-dark .primary-button.capture-button:disabled,.theme-dark .record-button.capture-button:disabled { background: #25292d; color: #7f858b; border-color: #363c42; }
-.service-error.action-error { margin: 0; max-width: 320px; width: 100%; font-size: 12px; line-height: 1.5; text-align: right; overflow-wrap: anywhere; justify-self: end; margin-left: auto; }
+.action-error { margin: 0; max-width: 320px; width: 100%; font-size: 12px; line-height: 1.5; text-align: right; overflow-wrap: anywhere; justify-self: end; margin-left: auto; }
+.action-note { color: #787e84; font-size: 11px; }
+.theme-dark .action-note { color: var(--dark-muted); }
 .capture-button + .action-error { margin-top: 12px; }
 .quick-validation-action .capture-button { justify-self: start; }
 .quick-validation-action .action-error { grid-column: 1 / -1; margin-top: 7px; }
 .record-hero { flex-wrap: wrap; gap: 18px; }
 .record-actions { align-items: flex-start; max-width: 100%; row-gap: 12px; }
 .record-actions .action-error { flex-basis: 100%; }
-@media (max-width: 1000px) { .service-error.action-error { text-align: left; } }
+@media (max-width: 1000px) { .action-error { text-align: left; } }
 .camera-service-controls { max-width: 100%; }
 .step-strip.counting-down { flex-wrap: wrap; gap: 14px; }
 .calibration-countdown { display: inline-flex; align-items: center; justify-content: center; flex: none; margin-inline: auto; width: 52px; height: 32px; border: 1px solid currentColor; border-radius: 6px; background: rgb(119 39 47 / .14); color: rgb(156 65 73 / .9); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; animation: capture-countdown-pulse 1s ease-in-out infinite; }

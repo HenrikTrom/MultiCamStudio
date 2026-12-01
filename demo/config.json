@@ -2,7 +2,7 @@
   "rosDomainId": "0",
   "width": 1024,
   "height": 768,
-  "fps": 30,
+  "fps": 2,
   "calibration": "data/example_calibration.json",
   "boardImage": "data/back_projected.jpg",
   "heatmaps": "data/heatmaps/summary.json",

@@ -102,7 +102,7 @@ export default function RecordPage({ recording, onRecordingChange }: {
           {recording ? <CircleStop size={18} /> : <span className="capture-icon" aria-hidden="true"><span className="button-record-dot" /></span>}
           {busy ? "Please wait…" : recording ? "Stop recording" : "Start ROS bag"}
         </button>
-        <ActionError id="frame-topic-error" message={frameTopicError} />
+        <ActionError id="frame-topic-error" message={frameTopicError} subtle={demoMode} />
       </div>
     </section>
     <div className="two-column-layout record-layout">

@@ -94,7 +94,7 @@ try {
     return Buffer.concat([header, segment]);
   });
 
-  const variants = ['standard', 'managed-only', 'managed-codec'];
+  const variants = ['standard', 'managed-only', 'managed-codec', 'no-frame-callback'];
   for (const standalone of process.env.MCCS_TEST_STREAMER ? [false, true] : [false]) {
     for (const variant of variants) {
       const context = await browser.newContext({ viewport: { width: 1024, height: 1366 }, hasTouch: true });
@@ -102,6 +102,10 @@ try {
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       await page.addInitScript(({ variant }) => {
+        if (variant === 'no-frame-callback') {
+          HTMLVideoElement.prototype.requestVideoFrameCallback = undefined;
+          HTMLVideoElement.prototype.cancelVideoFrameCallback = undefined;
+        }
         const NativeMediaSource = window.MediaSource;
         window.__sources = [];
         class ManagedSource extends NativeMediaSource {
@@ -152,7 +156,7 @@ try {
       });
       await page.waitForFunction(() => document.querySelector('.focus-canvas.active, .focus-ready'));
       assert.equal(await page.locator('video').evaluate((video) => getComputedStyle(video).visibility), 'visible');
-      assert.deepEqual(await page.evaluate(() => window.__sources), [variant === 'standard' ? 'standard' : 'managed']);
+      assert.deepEqual(await page.evaluate(() => window.__sources), [variant === 'standard' || variant === 'no-frame-callback' ? 'standard' : 'managed']);
       if (!standalone) {
         await page.waitForFunction(() => {
           const canvas = document.querySelector('.camera-histogram canvas');
@@ -164,9 +168,58 @@ try {
         assert.equal(await page.locator('video').evaluate((video) => video.paused), false);
         await page.locator('.focus-toggle input').check();
         await page.locator('.focus-canvas.active').waitFor();
+        // Freeze decoded frames while metadata still reports the camera online.
+        // Prevent SourceBuffer updates from automatically restarting playback.
+        await page.locator('video').evaluate((video) => {
+          video.play = () => Promise.resolve();
+          video.pause();
+        });
+        await page.waitForTimeout(1000);
+        const hasHistogram = () => {
+          const canvas = document.querySelector('.camera-histogram canvas');
+          return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+            .some((value, index) => index % 4 !== 3 && value > 80);
+        };
+        const histogramIsFlat = () => {
+          const canvas = document.querySelector('.camera-histogram canvas');
+          const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          for (let index = 0; index < pixels.length; index += 4) {
+            if (pixels[index] !== 17 || pixels[index + 1] !== 24 ||
+                pixels[index + 2] !== 20 || pixels[index + 3] !== 255) return false;
+          }
+          return true;
+        };
+        assert.ok(await page.evaluate(hasHistogram), 'Keep the histogram during a short frame gap');
+        await page.waitForFunction(histogramIsFlat, undefined, { timeout: 2000 });
+        assert.ok(await page.locator('video').evaluate((video) => video.readyState >= 2),
+          'A retained decoded frame must not keep the histogram populated');
+        await page.locator('video').evaluate(async (video) => {
+          delete video.play;
+          video.currentTime = video.buffered.start(0);
+          await video.play();
+        });
+        await page.waitForFunction(hasHistogram, undefined, { timeout: 2000 });
+        // A stopped encoder can leave decoded/buffered images in the browser.
+        // Backend liveness must take precedence over those histogram samples.
+        camera.preview_active = false;
+        await page.locator('.stream-badge.offline').waitFor();
+        assert.equal(await page.evaluate(histogramIsFlat), true,
+          'An inactive preview clears the histogram even while buffered frames remain');
+        camera.online = false;
+        camera.input_fps = camera.stream_fps = camera.publisher_count = 0;
+        await page.getByText('Topic offline', { exact: true }).first().waitFor();
+        assert.equal(await page.evaluate(histogramIsFlat), true,
+          'An offline camera with zero publishers has no ghost histogram');
+        await page.waitForTimeout(2500);
+        assert.equal(await page.evaluate(histogramIsFlat), true,
+          'Late samples cannot repopulate an offline histogram');
+        camera.online = camera.preview_active = true;
+        camera.input_fps = camera.stream_fps = 15;
+        camera.publisher_count = 1;
+        await page.waitForFunction(hasHistogram, undefined, { timeout: 7000 });
       }
       assert.deepEqual(errors, []);
-      console.log(`PASS: ${standalone ? 'standalone' : 'React'} ${variant}: visible video, decoded frames, focus overlay${standalone ? '' : ', populated histogram, focus toggle'}`);
+      console.log(`PASS: ${standalone ? 'standalone' : 'React'} ${variant}: visible video, decoded frames, focus overlay${standalone ? '' : ', histogram timeout/offline/recovery, focus toggle'}`);
       await context.close();
     }
   }

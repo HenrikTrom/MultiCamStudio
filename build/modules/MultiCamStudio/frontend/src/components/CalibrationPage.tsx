@@ -130,7 +130,7 @@ export default function CalibrationPage() {
         aria-describedby={validationError ? "validation-topic-error" : undefined} title={validationError || undefined}
         onClick={() => void command("validate")}><Check size={18} />Quick validation</button>
         <small>Check the latest calibration using a new synchronized image set.</small>
-        <ActionError id="validation-topic-error" message={validationError} /></div>
+        <ActionError id="validation-topic-error" message={validationError} subtle={demoMode} /></div>
     </section>
     <div className="two-column-layout">
       <section className="surface settings-card">
@@ -152,7 +152,7 @@ export default function CalibrationPage() {
         <button className="primary-button capture-button full calibration-start-button" disabled={Boolean(running) || !status || !validDelay(captureDelay) || Boolean(runError)}
           aria-describedby={runError ? "calibration-topic-error" : undefined} title={runError || undefined}
           onClick={() => void command("run")}><Play size={18} />{showCountdown ? "Preparing capture…" : running ? "Calibration running…" : "Run calibration"}</button>
-        <ActionError id="calibration-topic-error" message={runError} />
+        <ActionError id="calibration-topic-error" message={runError} subtle={demoMode} />
         {status?.running && <button className="secondary-button full" disabled={busy} onClick={() => void command("cancel")}>Cancel calibration</button>}
         {status?.sessionDirectory && <p className="recorder-note">Session: <code>{status.sessionDirectory}</code></p>}
       </section>

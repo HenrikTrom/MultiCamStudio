@@ -3,17 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Columns2, Columns3, Focus as FocusIcon, Grid2X2, Maximize2, Minimize2, RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { Camera } from "../api/backend";
 import { CameraControls, useCameraService } from "./CameraService";
-import CameraStream, { type FocusPeakingSettings, type HistogramData } from "./CameraStream";
+import CameraStream, { emptyHistogram, type FocusPeakingSettings, type HistogramData } from "./CameraStream";
 import LogPanel from "./LogPanel";
 
-const emptyHistogram = (): HistogramData => ({
-  red: Array(256).fill(0),
-  green: Array(256).fill(0),
-  blue: Array(256).fill(0),
-  luminance: Array(256).fill(0),
-});
-
-function Histogram({ data }: { data: HistogramData }) {
+function Histogram({ data, active }: { data: HistogramData; active: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -22,6 +15,9 @@ function Histogram({ data }: { data: HistogramData }) {
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.fillStyle = "#111814";
     context.fillRect(0, 0, canvas.width, canvas.height);
+    // Buffered video and late samples must never redraw a histogram for an
+    // offline camera, even if they still contain the final image's pixels.
+    if (!active) return;
     context.save();
     context.globalAlpha = 0.5;
     const draw = (values: number[], color: string) => {
@@ -37,7 +33,7 @@ function Histogram({ data }: { data: HistogramData }) {
     draw(data.green, "#5fc681");
     draw(data.blue, "#6295e7");
     context.restore();
-  }, [data]);
+  }, [data, active]);
   return <canvas ref={canvasRef} width={512} height={72} aria-label="256-bin RGB and luminance histogram" />;
 }
 
@@ -146,7 +142,7 @@ function CameraTile({ camera, focus, streaming }: { camera: Camera; focus: Focus
         <div className={live ? "stream-badge" : "stream-badge offline"}><span />{live ? demoMode ? "DEMO" : "LIVE" : camera.online && streaming ? "ONLINE" : "OFFLINE"}</div>
         <span className="icon-overlay" aria-hidden="true">{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</span>
       </div>
-      <div className="camera-histogram"><div><strong>Histogram</strong><span className="histogram-legend"><i className="luma" />Y<i className="red" />R<i className="green" />G<i className="blue" />B</span></div><Histogram data={histogram} /></div>
+      <div className="camera-histogram"><div><strong>Histogram</strong><span className="histogram-legend"><i className="luma" />Y<i className="red" />R<i className="green" />G<i className="blue" />B</span></div><Histogram data={histogram} active={live} /></div>
       <footer>
         <div><strong>{camera.name}</strong><span>{camera.id} · {visibleStatus}</span></div>
         <div className="camera-meta"><span>{camera.resolution}</span></div>

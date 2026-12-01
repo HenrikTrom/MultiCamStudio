@@ -2,6 +2,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/image_encodings.hpp>
+#include "ros2_multicam_interface/preview_timeline.hpp"
 #include <nlohmann/json.hpp>
 #include <deque>
 #include <fstream>
@@ -341,7 +342,7 @@ class Fmp4Channel {
       codec_context_->width = width_;
       codec_context_->height = height_;
       codec_context_->pix_fmt = AV_PIX_FMT_YUV420P;
-      // Preserve real elapsed time for slow/intermittent ROS publishers.
+      // Preserve active-input timing, including slow ROS publishers.
       codec_context_->time_base = AVRational{1, 90000};
       codec_context_->framerate = AVRational{kPreviewFps, 1};
       codec_context_->bit_rate = static_cast<std::int64_t>(bitrate_mbit_) * 1000000;
@@ -479,7 +480,6 @@ class Fmp4Channel {
           ready_ = true;
         }
         fragment_condition_.notify_all();
-        epoch_ = now;
       }
       if (image->width != static_cast<unsigned>(width_) ||
           image->height != static_cast<unsigned>(height_)) {
@@ -501,11 +501,12 @@ class Fmp4Channel {
         continue;
       }
 
-      frame_->pts = av_rescale_q(
-          std::chrono::duration_cast<std::chrono::microseconds>(now - epoch_).count(),
-          AVRational{1, 1000000}, codec_context_->time_base);
-      frame_->pict_type = force_keyframe_.exchange(false) ? AV_PICTURE_TYPE_I
-                                                          : AV_PICTURE_TYPE_NONE;
+      const auto timing = timeline_.advance(now);
+      frame_->pts = av_rescale_q(timing.timestamp_us, AVRational{1, 1000000},
+                                codec_context_->time_base);
+      const bool keyframe_requested = force_keyframe_.exchange(false);
+      frame_->pict_type = timing.resumed || keyframe_requested ? AV_PICTURE_TYPE_I
+                                                             : AV_PICTURE_TYPE_NONE;
       const int send_result = avcodec_send_frame(codec_context_, frame_);
       if (send_result < 0) {
         spdlog::error("Camera {}: avcodec_send_frame failed: {}", camera_id_,
@@ -591,7 +592,7 @@ class Fmp4Channel {
   bool ready_{false};
   bool resolution_warned_{false};
   Clock::time_point next_frame_{};
-  Clock::time_point epoch_{};
+  mccs::PreviewTimeline timeline_;
 
   std::atomic<bool> stop_{false};
   std::atomic<bool> force_keyframe_{true};

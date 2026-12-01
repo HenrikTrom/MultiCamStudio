@@ -211,20 +211,32 @@ def run():
                     time.sleep(0.1)
                 late_rate, _, _ = capture(port, 3, 0.7)
                 assert 20 < late_rate <= 30.2
-                pause_fast.set()
-                time.sleep(2.5)
-                snapshot = get("/api/cameras")
-                inactive = snapshot["cameras"][0]
-                assert not inactive["online"] and not inactive["preview_active"], inactive
-                assert inactive["input_fps"] == inactive["stream_fps"] == 0
-                assert inactive["last_image_age_ms"] >= 2000
-                assert inactive["publisher_count"] == 1  # A publisher alone is not online.
-                assert snapshot["online_cameras"] == 3
-                pause_fast.clear()
-                deadline = time.monotonic() + 5
-                while not get("/api/cameras")["cameras"][0]["online"]:
-                    assert time.monotonic() < deadline
-                    time.sleep(0.1)
+                # Keep one MP4 session open across a camera stop/start. Its media
+                # timeline must skip the offline period and remain decodable.
+                with concurrent.futures.ThreadPoolExecutor() as pool:
+                    resumed = pool.submit(capture, port, 0, 4.5)
+                    time.sleep(0.3)
+                    pause_fast.set()
+                    time.sleep(2.5)
+                    snapshot = get("/api/cameras")
+                    inactive = snapshot["cameras"][0]
+                    assert not inactive["online"] and not inactive["preview_active"], inactive
+                    assert inactive["input_fps"] == inactive["stream_fps"] == 0
+                    assert inactive["last_image_age_ms"] >= 2000
+                    assert inactive["publisher_count"] == 1  # A publisher alone is not online.
+                    assert snapshot["online_cameras"] == 3
+                    pause_fast.clear()
+                    _, resumed_timestamps, resumed_video = resumed.result(timeout=8)
+                gaps = [b - a for a, b in zip(resumed_timestamps, resumed_timestamps[1:])]
+                assert all(0 < gap < 200_000 for gap in gaps), gaps
+                path.write_bytes(resumed_video)
+                packets = json.loads(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+                    "-show_entries", "packet=pts_time,dts_time", "-of", "json", str(path)]))["packets"]
+                media_times = [float(packet["dts_time"]) for packet in packets]
+                assert all(0 < b - a < 0.2 for a, b in zip(media_times, media_times[1:])), media_times
+                subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
+                                "-f", "null", "-"], check=True)
                 # Repeated short HTTP requests must not retain finished workers.
                 for _ in range(100):
                     get("/api/health")
@@ -240,6 +252,10 @@ def run():
                         pending.result()
                     except (AssertionError, OSError):
                         pass
+                log.flush()
+                log.seek(0)
+                output = log.read()
+                assert "is out of range" not in output and "pts has no value" not in output, output
                 print(f"PASS: 90 Hz input -> {fast_rate:.2f} Hz; 10 Hz input -> {slow_rate:.2f} Hz")
                 print(f"PASS: best-effort/reliable QoS, padded RGB8 decode, {stream['codec_name']} {stream['profile']} level_idc {stream['level']}, invalid images,")
                 print("      online/offline rates, invalid/late topics, publisher counts, worker cleanup, SIGTERM")

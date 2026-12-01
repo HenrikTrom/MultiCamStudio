@@ -82,6 +82,7 @@ FROM build-tools AS builder
 COPY ros2_ws/src/ros2_multicam_interface/CMakeLists.txt ros2_ws/src/ros2_multicam_interface/package.xml src/ros2_multicam_interface/
 COPY ros2_ws/src/ros2_multicam_interface/src/ src/ros2_multicam_interface/src/
 COPY ros2_ws/src/ros2_multicam_interface/include/ src/ros2_multicam_interface/include/
+COPY ros2_ws/src/ros2_multicam_interface/test/test_preview_timeline.cpp src/ros2_multicam_interface/test/
 RUN mkdir -p src/ros2_multicam_interface/scripts \
     && source /opt/ros/${ROS_DISTRO}/setup.bash \
     && colcon build --merge-install --install-base /opt/mccs/ros2 \

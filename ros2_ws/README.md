@@ -490,7 +490,12 @@ in red and no text overlays, and normal board detection and missing-board errors
 ### Streamer and workflow tests
 
 Synthetic ROS images verify rates, input validation, real HEVC/H.264 decoding, padded
-RGB rows, publisher-vs-image liveness, offline timeouts, and recovery:
+RGB rows, publisher-vs-image liveness, offline timeouts, and recovery. Preview media
+time skips gaps longer than the two-second offline timeout and resumes with a
+keyframe, so camera stop/start does not leave an hours-long jump in an existing
+MP4 session. Active input timing is preserved; calibration uses ROS timestamps
+independently. `test_preview_timeline.cpp` simulates 20-hour and repeated stops
+without waiting; it runs as the CTest `preview_timeline` when `BUILD_TESTING` is on.
 
 ```sh
 docker build -f build/Dockerfile --target builder -t mccs-ros2-test:jazzy .

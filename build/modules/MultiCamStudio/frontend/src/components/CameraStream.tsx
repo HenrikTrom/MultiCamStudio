@@ -19,6 +19,13 @@ export type HistogramData = {
   luminance: number[];
 };
 
+export const emptyHistogram = (): HistogramData => ({
+  red: Array(256).fill(0),
+  green: Array(256).fill(0),
+  blue: Array(256).fill(0),
+  luminance: Array(256).fill(0),
+});
+
 class ByteQueue {
   private parts: Uint8Array[] = [];
   private offset = 0;
@@ -326,6 +333,7 @@ export default function CameraStream({
   }, [enabled]);
 
   useEffect(() => {
+    onHistogram(emptyHistogram());
     const video = videoRef.current;
     if (!video || !enabled) return;
     const sample = document.createElement("canvas");
@@ -333,8 +341,32 @@ export default function CameraStream({
     sample.height = 120;
     const context = sample.getContext("2d", { willReadFrequently: true });
     if (!context) return;
+    let lastFrameAt = performance.now();
+    let lastVideoTime = -1;
+    let frameCallback = 0;
+    let dirty = false;
+    let cleared = true;
+    const usesFrameCallback = typeof video.requestVideoFrameCallback === "function";
+    const newFrame = () => {
+      lastFrameAt = performance.now();
+      dirty = true;
+      frameCallback = video.requestVideoFrameCallback(newFrame);
+    };
+    if (usesFrameCallback) frameCallback = video.requestVideoFrameCallback(newFrame);
     const timer = window.setInterval(() => {
-      if (video.readyState < 2) return;
+      // readyState can retain the final decoded image indefinitely after input
+      // stops. Track presented frames rather than resampling that frozen image.
+      if (!usesFrameCallback && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        lastFrameAt = performance.now();
+        dirty = true;
+      }
+      if (performance.now() - lastFrameAt >= 2000) {
+        if (!cleared) onHistogram(emptyHistogram());
+        cleared = true;
+        return;
+      }
+      if (video.readyState < 2 || !dirty) return;
       try {
         context.drawImage(video, 0, 0, sample.width, sample.height);
         const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
@@ -358,9 +390,14 @@ export default function CameraStream({
           blue: blue.map((value) => value / maximum),
           luminance: luminance.map((value) => value / maximum),
         });
+        dirty = false;
+        cleared = false;
       } catch { /* the next 10 Hz sample can retry */ }
     }, 100);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      if (usesFrameCallback) video.cancelVideoFrameCallback(frameCallback);
+    };
   }, [enabled, onHistogram]);
 
   return (

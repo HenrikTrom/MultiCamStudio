@@ -31,15 +31,23 @@ application build commands at startup.
 
 ![Overview](/content/MCCS-Flowchart.png)
 
-For a new host, copy [.env.example](.env.example) to `.env`, set `UID`/`GID` to match
-`id -u` / `id -g`, and match the ROS domain/topic template to your publishers. Keep
-your existing `.env` when updating this checkout. Camera IDs and board settings are
-in [cfg/CameraCalibrationSettings.json](cfg/CameraCalibrationSettings.json).
+## Features
 
-```sh
-docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml up -d --build --force-recreate
-docker compose -f docker-compose.yaml -f docker-compose.gpu.yaml exec multicamstudio mccs-check-gpu
-```
+* Full end-to-end multicamera calibration. Click a button, move a board. 
+* Quick validation of previous calibration.
+* Focus peaking to help focusing manual lenses.
+* Live Multi-Scene Preview. Observe the entire setup from all angles.
+* Mobile access supports manual lens setups.
+* Pattern heatmaps. Understand what part of the image is covered during calibration.
+* Handels marker dublicate detections. 
+* Export calibration as JSON to clipboard.
+* Logs calibrations using timestamps. 
+* ROS2 interface. Use as subscriber only.
+* Docker-based implementation. Simplifies setup.
+* Record synchronized multi-view as png.
+* Record ROSBAGs
+* Works in high resolution, high framerate setups.
+* Tested and reproduced in various configurations.
 
 |  |  |
 |:---:|:---:|

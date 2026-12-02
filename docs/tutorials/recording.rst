@@ -1,7 +1,7 @@
 Record frames and ROS bags
 ==========================
 
-`Explore the Record demo <../../?tab=record>`_. Recording controls require a live
+`Open the Record workspace <../../?tab=record>`_. Recording controls require a live
 installation and are disabled in the demo.
 
 Record selected ROS topics

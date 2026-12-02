@@ -1,4 +1,4 @@
-"""HTML documentation, published alongside the existing GitHub Pages demo."""
+"""HTML documentation for GitHub Pages and the local MCCS application."""
 from pathlib import Path
 import sys
 
@@ -20,6 +20,7 @@ html_css_files = ["custom.css"]
 templates_path = ["_templates"]
 html_show_sourcelink = False
 html_show_sphinx = False
+html_context = {"local_gui": tags.has("local-gui")}
 html_sidebars = {
     "**": [
         "sidebar/brand.html",

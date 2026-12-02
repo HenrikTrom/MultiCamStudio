@@ -23,6 +23,7 @@ export async function startMccs(options = {}) {
   const executable = options.executable ?? process.env.ROS_STREAMER_EXECUTABLE ??
     '/opt/mccs/ros2/lib/ros2_multicam_interface/camera_tab_ros2_web_streamer';
   const dist = resolve(options.dist ?? resolve(dirname(fileURLToPath(import.meta.url)), '../dist'));
+  const docsDist = resolve(options.docsDist ?? process.env.MCCS_DOCS_DIR ?? resolve(dist, 'docs'));
   const config = options.config ?? process.env.CAMERA_CALIBRATION_FILE ??
     '/home/docker/workspace/cfg/CameraCalibrationSettings.json';
   const cameraMetadata = async () => {
@@ -172,16 +173,28 @@ export async function startMccs(options = {}) {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return json(response, 405, { error: 'Method not allowed' });
       }
-      let file = resolve(dist, `.${decodeURIComponent(path)}`);
-      if (file !== dist && !file.startsWith(dist + sep)) return json(response, 404, { error: 'Not found' });
+      const documentation = path === '/docs' || path.startsWith('/docs/');
+      const root = documentation ? docsDist : dist;
+      let file = resolve(root, `.${decodeURIComponent(documentation ? path.slice(5) || '/' : path)}`);
+      if (file !== root && !file.startsWith(root + sep)) return json(response, 404, { error: 'Not found' });
       let details = await stat(file).catch(() => null);
+      if (details?.isDirectory()) {
+        if (!path.endsWith('/')) {
+          response.writeHead(308, { Location: `${path}/${url.search}` });
+          return response.end();
+        }
+        file = resolve(file, 'index.html');
+        details = await stat(file).catch(() => null);
+      }
       if (!details?.isFile()) {
-        if (extname(path)) return json(response, 404, { error: 'Not found' });
+        if (documentation || extname(path)) return json(response, 404, { error: 'Not found' });
         file = resolve(dist, 'index.html');
         details = await stat(file);
       }
       const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
-        '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+        '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+        '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+        '.json': 'application/json', '.woff': 'font/woff', '.woff2': 'font/woff2' };
       response.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream',
         'Content-Length': details.size, 'Cache-Control': path.startsWith('/assets/') ?
           'public, max-age=31536000, immutable' : 'no-cache' });

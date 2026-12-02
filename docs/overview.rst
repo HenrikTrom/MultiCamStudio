@@ -81,5 +81,5 @@ Project and demo
 
 Source code and issue tracking are available in the
 `GitHub repository <https://github.com/HenrikTrom/MultiCamStudio>`_. Use the
-**Open interactive demo** link in the sidebar to explore the interface, then
+interface link in the sidebar to explore MCCS, then
 continue with :doc:`installation` for a live deployment.

@@ -64,7 +64,7 @@ try {
   const demo = page.getByRole('link', { name: 'Open interactive demo', exact: true });
   assert.equal(new URL(await demo.getAttribute('href'), page.url()).pathname, prefix);
   await page.screenshot({ path: '/artifacts/documentation-desktop.png', fullPage: true });
-  await page.getByRole('link', { name: 'Explore the Calibration demo', exact: true }).click();
+  await page.getByRole('link', { name: 'Open the Calibration workspace', exact: true }).click();
   await page.locator('.nav-item.active').filter({ hasText: 'Calibration' }).waitFor();
   await page.getByRole('link', { name: 'Documentation', exact: true }).click();
   await page.getByRole('heading', { name: 'MultiCam Control Studio', level: 1, exact: true }).waitFor();

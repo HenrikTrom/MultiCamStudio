@@ -20,6 +20,8 @@ docker compose up -d
 ```
 
 Open **http://localhost:5173**. This launches the complete GUI and preview service.
+Select **Documentation** in the sidebar for the bundled offline guide at
+**http://localhost:5173/docs/**, including tutorials, images, and search.
 Set `MCCS_LOCALHOST=false` in `.env` for access from other devices at
 `http://<host-ip>:5173`, or `true` for localhost-only access.
 The production image starts prebuilt code; it installs no dependencies and runs no

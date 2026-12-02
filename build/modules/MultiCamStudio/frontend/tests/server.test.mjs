@@ -20,6 +20,16 @@ test('GUI startup, camera service calls, preview lifecycle, crash recovery and c
   await mkdir(join(directory, 'assets'));
   await writeFile(join(directory, 'index.html'), '<div id="root">MCCS GUI</div>');
   await writeFile(join(directory, 'assets/main.js'), 'console.log("MCCS")');
+  // An independent docs directory also covers development's source bind mount.
+  const docsDist = join(directory, 'documentation-build');
+  await mkdir(join(docsDist, 'tutorials'), { recursive: true });
+  await mkdir(join(docsDist, '_static'));
+  await writeFile(join(docsDist, 'index.html'), '<h1>MCCS documentation</h1>');
+  await writeFile(join(docsDist, 'tutorials/index.html'), '<h1>Tutorials</h1>');
+  await writeFile(join(docsDist, 'search.html'), '<h1>Search documentation</h1>');
+  await writeFile(join(docsDist, 'searchindex.js'), 'Search.setIndex({})');
+  await writeFile(join(docsDist, '_static/style.css'), 'body { color: green; }');
+  await writeFile(join(docsDist, '_static/setup.jpg'), 'image fixture');
   const config = join(directory, 'calibration.json');
   await writeFile(config, JSON.stringify({ serial_numbers: ['123'] }));
   const socket = createServer();
@@ -58,7 +68,7 @@ console.log('camera service args: ' + JSON.stringify(args));
 console.log('Response: {"success":true,"message":"Camera acquisition changed"}');
 `);
   let serviceAvailable = true;
-  const app = await startMccs({ port: 0, streamerPort, executable, config, dist: directory, host: '127.0.0.1',
+  const app = await startMccs({ port: 0, streamerPort, executable, config, dist: directory, docsDist, host: '127.0.0.1',
     cameraServiceAvailability: async () => serviceAvailable,
     python: process.execPath, cameraControlScript, cameraService: '/test/cameras' });
   context.after(() => app.close());
@@ -70,6 +80,24 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   assert.match(asset.headers.get('content-type'), /javascript/);
   assert.equal((await fetch(base + '/assets/missing.js')).status, 404);
   assert.equal((await fetch(base + '/..%2foutside.txt')).status, 404);
+  const docsRedirect = await fetch(base + '/docs?from=gui', { redirect: 'manual' });
+  assert.equal(docsRedirect.status, 308);
+  assert.equal(docsRedirect.headers.get('location'), '/docs/?from=gui');
+  assert.match(await (await fetch(base + '/docs/')).text(), /MCCS documentation/);
+  assert.match(await (await fetch(base + '/docs/tutorials/')).text(), /Tutorials/);
+  assert.match(await (await fetch(base + '/docs/search.html')).text(), /Search documentation/);
+  for (const [path, type] of [['searchindex.js', 'javascript'], ['_static/style.css', 'text/css'], ['_static/setup.jpg', 'image/jpeg']]) {
+    const response = await fetch(`${base}/docs/${path}`);
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get('content-type').includes(type));
+  }
+  const docsHead = await fetch(base + '/docs/', { method: 'HEAD' });
+  assert.equal(docsHead.status, 200);
+  assert.ok(Number(docsHead.headers.get('content-length')) > 0);
+  assert.equal(await docsHead.text(), '');
+  assert.equal((await fetch(base + '/docs/missing')).status, 404);
+  assert.equal((await fetch(base + '/docs/missing.html')).status, 404);
+  assert.equal((await fetch(base + '/docs/..%2fcalibration.json')).status, 404);
   await waitFor(async () => (await get('/healthz')).streaming);
   assert.equal((await get('/api/cameras')).cameras[0].input_fps, 60);
   const roi = await post('/api/cameras/0/roi?session=test&x=0.25&y=0.75&zoom=3');

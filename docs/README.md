@@ -21,7 +21,7 @@ python3 -m venv .venv-docs
 ```
 
 Open `http://localhost:8000`. Internal navigation, search, images, and the mobile
-sidebar work in this preview. The demo link points to the parent of the published
+sidebar work in this preview. The interface link points to the parent of the published
 documentation, so use the combined preview below to test it locally.
 
 ## Build the demo and docs together
@@ -39,9 +39,29 @@ cd ../../../..
 
 Open the demo at `http://localhost:8000/` and docs at
 `http://localhost:8000/docs/`. Relative links also work under the GitHub project
-prefix `/MultiCamStudio/`. The public demo supports tutorial links to
-`?tab=camera`, `?tab=calibration`, and `?tab=record`; production tab behavior is
-unchanged.
+prefix `/MultiCamStudio/`. Both the public demo and local application support
+tutorial links to `?tab=camera`, `?tab=calibration`, and `?tab=record`.
+
+## Documentation in the local GUI
+
+`docker compose build` builds the same guide into the application image. Select
+**Documentation** in the GUI sidebar, or open `http://localhost:5173/docs/` (use
+your configured port). Pages, search, fonts, and images are served locally and
+work without internet access. **Return to MCCS** opens the local GUI; tutorial
+workspace links open its corresponding tab.
+
+The Docker development target also bundles the guide and proxies `/docs` through
+Vite. Rebuild the image after editing documentation sources. For development
+outside Docker, build the frontend, then run this from the repository root:
+
+```sh
+.venv-docs/bin/python -m sphinx -W --keep-going -b html -t local-gui docs build/modules/MultiCamStudio/frontend/dist/docs
+```
+
+The backend serves `dist/docs` by default. `MCCS_DOCS_DIR` can point to another
+HTML build directory, including when Vite is used with the local backend. Docker
+builds documentation during the image build, with no Sphinx dependency or build
+step at application startup.
 
 ## Edit pages and add images
 

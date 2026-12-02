@@ -2,6 +2,10 @@
 **
 !LICENSE
 !CITATION.cff
+!docs/
+!docs/**
+docs/_build/
+docs/**/__pycache__/
 !build/
 !build/Dockerfile
 !build/ros2/

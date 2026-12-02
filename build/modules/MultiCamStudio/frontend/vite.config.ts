@@ -16,6 +16,7 @@ export default defineConfig({
     port: Number(process.env.PORT || 5173),
     strictPort: true,
     proxy: {
+      "/docs": `http://127.0.0.1:${process.env.MCCS_API_PORT || 5175}`,
       "/api": `http://127.0.0.1:${process.env.MCCS_API_PORT || 5175}`,
       "/local-api": `http://127.0.0.1:${process.env.MCCS_API_PORT || 5175}`,
       "/healthz": `http://127.0.0.1:${process.env.MCCS_API_PORT || 5175}`,

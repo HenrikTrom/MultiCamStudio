@@ -1,8 +1,8 @@
 Calibrate and validate
 ======================
 
-`Explore the Calibration demo <../../?tab=calibration>`_ to inspect an example
-result. Running calibration requires a live installation.
+`Open the Calibration workspace <../../?tab=calibration>`_. The public demo shows
+an example result; running calibration requires a live installation.
 
 Prepare the board and settings
 ------------------------------

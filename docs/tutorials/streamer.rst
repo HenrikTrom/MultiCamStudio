@@ -1,7 +1,7 @@
 Inspect and focus cameras
 =========================
 
-`Explore the Streamer demo <../../?tab=camera>`_.
+`Open the Streamer workspace <../../?tab=camera>`_.
 
 Start image acquisition
 -----------------------

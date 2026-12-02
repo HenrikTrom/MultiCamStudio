@@ -90,6 +90,8 @@ Build and launch
    docker compose up -d
 
 Open ``http://localhost:5173``, or the port selected by ``MCCS_PORT``.
+Select **Documentation** in the sidebar for this guide, served locally at
+``/docs/`` with offline search and images.
 Camera topics appear as images arrive. Check that the header reports all
 configured cameras online before starting synchronized capture or calibration.
 

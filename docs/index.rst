@@ -9,8 +9,9 @@ calibration, and validation into one browser interface. Camera publishers connec
 through ROS 2, while a Docker application provides the tools used to prepare and
 maintain a camera rig.
 
-Start with the `interactive demo <../>`_ to explore the interface without cameras.
-Follow :doc:`installation` to connect your own system.
+Open the `MCCS interface <../>`_ to follow along with the tutorials. In the public
+demo, you can explore the interface without cameras. Follow :doc:`installation`
+to connect your own system.
 
 .. optional-figure:: Streamer.png
    :alt: MCCS Streamer tab with camera previews, RGB histograms, and focus peaking.

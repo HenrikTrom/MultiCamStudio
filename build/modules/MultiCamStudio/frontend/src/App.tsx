@@ -22,7 +22,7 @@ export default function App() {
 
 function Workspace() {
   const [activeTab, setActiveTab] = useState<Tab>(() => {
-    const tab = demoMode ? new URLSearchParams(window.location.search).get("tab") : null;
+    const tab = new URLSearchParams(window.location.search).get("tab");
     return tab === "calibration" || tab === "record" ? tab : "camera";
   });
   const [recording, setRecording] = useState(false);
@@ -74,10 +74,10 @@ function Workspace() {
               <span>{label}</span>
             </button>
           ))}
-          {demoMode && <a className="nav-item documentation-link" href="./docs/" aria-label="Documentation">
+          <a className="nav-item documentation-link" href="./docs/" aria-label="Documentation">
             <BookOpen size={18} strokeWidth={1.8} />
             <span>Documentation</span>
-          </a>}
+          </a>
         </nav>
 
         <button className="settings-button" onClick={() => setSettingsOpen(true)}><Settings size={17} /> Settings</button>

@@ -40,6 +40,8 @@ node --check /opt/mccs/web/server/calibration-tf.mjs
 node --check /opt/mccs/web/server/calibration-camera-info.mjs
 node --check /opt/mccs/web/server/calibration-publisher.mjs
 test -s /opt/mccs/web/dist/index.html
+test -s /opt/mccs/web/dist/docs/index.html
+test -s /opt/mccs/web/dist/docs/searchindex.js
 test -s /opt/mccs/calibration/source/cfg/CameraCalibrationSettings.schema.json
 /opt/mccs/python/bin/python3 - <<'PY'
 import cv2

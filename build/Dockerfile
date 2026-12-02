@@ -8,6 +8,14 @@ RUN npm ci --no-audit --no-fund
 COPY build/modules/MultiCamStudio/frontend/ ./
 RUN npm run build
 
+FROM python:3.12-slim AS docs-builder
+WORKDIR /build
+COPY docs/requirements.txt docs/requirements.txt
+RUN pip install --no-cache-dir -r docs/requirements.txt
+COPY docs/ docs/
+COPY LICENSE CITATION.cff ./
+RUN python -m sphinx -W --keep-going -b html -t local-gui docs html
+
 FROM ros:${ROS_DISTRO}-ros-base-noble AS runtime-base
 ARG ROS_DISTRO
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
@@ -97,11 +105,12 @@ COPY ros2_ws/src/ros2_multicam_interface/scripts/ /opt/mccs/ros2/lib/ros2_multic
 FROM builder AS devel
 COPY --chmod=755 build/ros2/check-gpu.sh /usr/local/bin/mccs-check-gpu
 COPY --from=frontend-builder /build/web/ /workspaces/mccs-web/
+COPY --from=docs-builder /build/html/ /opt/mccs/docs/
 COPY ros2_ws/src/ros2_multicam_interface/scripts/ /workspaces/ros2_ws/src/ros2_multicam_interface/scripts/
 COPY --chmod=755 build/ros2/devel-entrypoint.sh /mccs-devel-entrypoint.sh
 RUN chown -R 1000:1000 /workspaces
 USER 1000:1000
-ENV PORT=5173 MCCS_API_PORT=5175 STREAMER_PORT=8080
+ENV PORT=5173 MCCS_API_PORT=5175 STREAMER_PORT=8080 MCCS_DOCS_DIR=/opt/mccs/docs
 WORKDIR /workspaces/mccs-web
 EXPOSE 5173
 HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --retries=3 \
@@ -129,6 +138,7 @@ COPY --from=python-runtime /opt/mccs/python/ /opt/mccs/python/
 ENV LD_LIBRARY_PATH=/opt/mccs/opencv/lib CALIBRATION_DATA=/home/docker/workspace/data
 COPY --from=frontend-builder /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend-builder /build/web/dist/ /opt/mccs/web/dist/
+COPY --from=docs-builder /build/html/ /opt/mccs/web/dist/docs/
 COPY build/modules/MultiCamStudio/frontend/server/ /opt/mccs/web/server/
 COPY --from=builder /opt/mccs/ros2/ /opt/mccs/ros2/
 COPY --from=builder /opt/mccs/calibration/bin/ /opt/mccs/calibration/bin/

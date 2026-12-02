@@ -1,8 +1,8 @@
 Inspect the 3D camera arrangement
 =================================
 
-`Open the Calibration demo <../../?tab=calibration>`_, then select **3D view**
-to inspect a saved example.
+`Open the Calibration workspace <../../?tab=calibration>`_, then select **3D view**
+to inspect a calibration result. The public demo includes a saved example.
 
 Open a calibration result
 -------------------------

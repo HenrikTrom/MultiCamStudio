@@ -1,6 +1,6 @@
 import { demoMode } from "./api/runtime";
-import { useEffect, useState } from "react";
-import { Aperture, BookOpen, Camera, CircleDot, Moon, Radio, Settings, Sun } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Aperture, BookOpen, Camera, CircleDot, Hand, Moon, Palette, Radio, Settings, Sun, type LucideProps } from "lucide-react";
 import RecordPage from "./components/RecordPage";
 import CalibrationPage from "./components/CalibrationPage";
 import { getRecorderStatus } from "./api/backend";
@@ -8,11 +8,27 @@ import CameraPage from "./components/CameraPage";
 import SettingsModal from "./components/SettingsModal";
 import { CameraServiceProvider } from "./components/CameraService";
 
-type Tab = "camera" | "calibration" | "record";
+type Tab = "camera" | "calibration" | "eye-hand-calibration" | "single-camera-calibration" | "stereo-camera-calibration" | "color-calibration" | "record";
+
+function StereoCameraIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "size" | "strokeWidth">) {
+  const maskId = useId();
+  return <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-hidden="true">
+    <defs><mask id={maskId}>
+      <rect width={32} height={32} fill="white" />
+      <Camera x={8} y={8} size={24} fill="black" stroke="black" strokeWidth={3} />
+    </mask></defs>
+    <g mask={`url(#${maskId})`}><Camera size={24} strokeWidth={strokeWidth} absoluteStrokeWidth /></g>
+    <Camera x={8} y={8} size={24} strokeWidth={strokeWidth} absoluteStrokeWidth />
+  </svg>;
+}
 
 const tabs = [
   { id: "camera" as const, label: "Streamer", icon: Radio },
-  { id: "calibration" as const, label: "Calibration", icon: Aperture },
+  { id: "calibration" as const, label: "Multi Camera Calibration", icon: Aperture },
+  { id: "eye-hand-calibration" as const, label: "Eye-Hand Calibration", icon: Hand },
+  { id: "single-camera-calibration" as const, label: "Single Camera Calibration", icon: Camera },
+  { id: "stereo-camera-calibration" as const, label: "Stereo Camera Calibration", icon: StereoCameraIcon },
+  { id: "color-calibration" as const, label: "Color Calibration", icon: Palette },
   { id: "record" as const, label: "Record", icon: CircleDot },
 ];
 
@@ -23,7 +39,7 @@ export default function App() {
 function Workspace() {
   const [activeTab, setActiveTab] = useState<Tab>(() => {
     const tab = new URLSearchParams(window.location.search).get("tab");
-    return tab === "calibration" || tab === "record" ? tab : "camera";
+    return tabs.find((entry) => entry.id === tab)?.id ?? "camera";
   });
   const [recording, setRecording] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -103,6 +119,9 @@ function Workspace() {
         {activeTab === "camera" && <CameraPage />}
         {activeTab === "record" && <RecordPage recording={recording} onRecordingChange={setRecording} />}
         {activeTab === "calibration" && <CalibrationPage />}
+        {["eye-hand-calibration", "single-camera-calibration", "stereo-camera-calibration", "color-calibration"].includes(activeTab) &&
+          <div className="page"><header className="page-header"><h1>{tabs.find((tab) => tab.id === activeTab)?.label}</h1></header>
+            <section className="surface settings-card"><p role="status">Under construction</p></section></div>}
       </main>
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
     </div>

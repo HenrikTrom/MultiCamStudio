@@ -597,6 +597,16 @@ export function createWorkflows(options) {
           await serveFile(request, response, await latest(), 'application/json');
         } else if (path === '/local-api/calibration/result' && ['GET', 'HEAD'].includes(request.method)) {
           await serveFile(request, response, previewPath, 'image/jpeg');
+        } else if (path.startsWith('/local-api/calibration/views/') && ['GET', 'HEAD'].includes(request.method)) {
+          const serial = decodeURIComponent(path.slice('/local-api/calibration/views/'.length));
+          const view = calibration.result?.previewKind !== 'duplicate-markers'
+            ? calibration.result?.report?.preview_views?.find((view) => view.serial === serial) : null;
+          const size = url.searchParams.get('size') ?? 'hd';
+          const file = size === 'thumbnail' ? view?.thumbnail_file : size === 'hd' ? view?.file : null;
+          // Only serve generated view files from the current validation directory.
+          const image = previewPath && typeof file === 'string' && /^view-\d+-(hd|thumbnail)\.jpg$/.test(file)
+            ? within(join(dirname(previewPath), file)) : null;
+          await serveFile(request, response, image, 'image/jpeg');
         } else if (path.startsWith('/local-api/calibration/heatmaps/') && ['GET', 'HEAD'].includes(request.method)) {
           const serial = path.slice('/local-api/calibration/heatmaps/'.length);
           const camera = heatmaps?.cameras.find((camera) => camera.serial === serial);

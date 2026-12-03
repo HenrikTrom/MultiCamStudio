@@ -73,7 +73,15 @@ Inspect validation
 
 After solving, MCCS validates the result against new camera images. Compare the
 projected crosses with the detected corners in the validation preview and review
-the reported reprojection errors. Marker colors identify the cameras.
+the reported reprojection errors. Each camera tile shows board poses estimated
+from all cameras; cross colors identify the source camera in the legend. Click
+a tile in the compact grid to open that camera's image at up to 1920 × 1080,
+then use the zoom, actual-size, or fit controls to inspect corners. Use the
+left mouse button to drag the zoomed image and inspect regions outside the
+viewport. Use the left/right arrows or Left/Right keys to cycle through cameras. Escape closes
+the viewer. Preview thumbnails are bounded by 320 × 180.
+The reported error uses triangulated corners in original image pixels.
+For older saved mosaics, run Quick validation to generate individual HD views.
 
 .. optional-figure:: calib-tutorial03.svg
    :alt: Calibration validation preview with projected markers and result controls.

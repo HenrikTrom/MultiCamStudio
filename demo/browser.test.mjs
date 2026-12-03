@@ -89,7 +89,7 @@ try {
   await page.goto(url);
   await page.getByRole('status', { name: 'Demo mode', exact: true }).waitFor({ state: 'visible' });
   await page.getByText(/Demo video unavailable:/).first().waitFor();
-  await navigate('Calibration');
+  await navigate('Multi Camera Calibration');
   await page.getByText('Add the calibrated board image configured in demo/config.json.').waitFor();
   assert.ok(await page.getByRole('button', { name: '3D view', exact: true }).isDisabled());
 
@@ -128,7 +128,7 @@ try {
     assert.ok(await page.getByRole('button', { name, exact: true }).isDisabled());
     await page.getByRole('button', { name, exact: true }).evaluate((button) => { button.disabled = false; button.click(); button.disabled = true; });
   }
-  await navigate('Calibration');
+  await navigate('Multi Camera Calibration');
   for (const name of ['Run calibration', 'Quick validation']) {
     assert.ok(await page.getByRole('button', { name, exact: true }).isDisabled());
     await page.getByRole('button', { name, exact: true }).evaluate((button) => { button.disabled = false; button.click(); button.disabled = true; });

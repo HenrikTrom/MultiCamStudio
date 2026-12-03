@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from charuco_detector import create_detector
-from check_calibration import detect_patterns, save_reprojection_preview
+from check_calibration import detect_patterns, save_reprojection_preview, validate
 
 
 class ValidationDetectionTests(unittest.TestCase):
@@ -19,10 +19,11 @@ class ValidationDetectionTests(unittest.TestCase):
                 "charuco_params_marker_to_square_ratio": 0.75,
                 "charuco_params_marker_border_pixel": 1}
 
-    def test_reprojection_legend_matches_camera_markers_and_bounds_preview(self):
+    def test_independent_hd_views_include_every_source_and_bound_preview(self):
         images = {str(100 + index): np.zeros((1266, 1266, 3), np.uint8) for index in range(8)}
         observed = {sn: np.array([[200., 200.]]) for sn in images}
-        predicted = {sn: np.array([[600., 600.]]) for sn in images}
+        predicted = {target: {source: np.array([[300. + index * 100, 600.]])
+                             for index, source in enumerate(images)} for target in images}
         with tempfile.TemporaryDirectory() as temporary:
             legend = save_reprojection_preview(images, observed, predicted, Path(temporary))
             self.assertEqual([entry["serial"] for entry in legend], list(images))
@@ -31,12 +32,58 @@ class ValidationDetectionTests(unittest.TestCase):
             self.assertLessEqual(preview.shape[1], 1920)
             self.assertLessEqual(preview.shape[0], 1080)
             for index, entry in enumerate(legend):
-                # The eight cameras form a 3x3 mosaic of 360-square tiles.
-                x, y = index % 3 * 360 + round(600 * 360 / 1266), index // 3 * 360 + round(600 * 360 / 1266)
-                expected = np.array([int(entry["color"][offset:offset + 2], 16) for offset in (5, 3, 1)])
-                patch = preview[y - 3:y + 4, x - 3:x + 4].reshape(-1, 3).astype(float)
-                self.assertLess(np.min(np.linalg.norm(patch - expected, axis=1)), 100)
+                hd = cv2.imread(str(Path(temporary) / f"view-{index}-hd.jpg"))
+                thumbnail = cv2.imread(str(Path(temporary) / f"view-{index}-thumbnail.jpg"))
+                self.assertEqual(hd.shape, (1080, 1080, 3))
+                self.assertEqual(thumbnail.shape, (180, 180, 3))
+                for source_index, source in enumerate(legend):
+                    x, y = round((300 + source_index * 100) * 1080 / 1266), round(600 * 1080 / 1266)
+                    expected = np.array([int(source["color"][offset:offset + 2], 16) for offset in (5, 3, 1)])
+                    # Check the long, one-pixel cross arms as well as the center.
+                    patch = hd[y - 1:y + 2, x + 8:x + 12].reshape(-1, 3).astype(float)
+                    self.assertLess(np.min(np.linalg.norm(patch - expected, axis=1)), 110)
                 self.assertFalse(np.any(images[entry["serial"]]), "Drawing must not change source images")
+
+    def test_landscape_hd_view_preserves_aspect_ratio(self):
+        images = {"101": np.full((2160, 3840, 3), 80, np.uint8)}
+        observed = {"101": np.array([[200., 200.]])}
+        predicted = {"101": {"101": np.array([[600., 600.]])}}
+        with tempfile.TemporaryDirectory() as temporary:
+            save_reprojection_preview(images, observed, predicted, Path(temporary))
+            self.assertEqual(cv2.imread(str(Path(temporary) / "view-0-hd.jpg")).shape, (1080, 1920, 3))
+            self.assertEqual(cv2.imread(str(Path(temporary) / "view-0-thumbnail.jpg")).shape, (180, 320, 3))
+
+    def test_validation_generates_views_from_detected_board_ids(self):
+        board = create_detector(self.settings).getBoard()
+        pattern = board.generateImage((880, 560), marginSize=0)
+        texture = np.array([[0, 0], [879, 0], [879, 559], [0, 559]], np.float32)
+        corners = np.array([[0, 0, 0], [880, 0, 0], [880, 560, 0], [0, 560, 0]], dtype=float)
+        rotation, _ = cv2.Rodrigues(np.array([0.1, -0.15, 0.03]))
+        world = corners @ rotation.T + [-440, -280, 1800]
+        intrinsic = np.array([[700, 0, 320], [0, 705, 240], [0, 0, 1]], dtype=float)
+        images, entries = {}, []
+        for index, serial in enumerate(["101", "202"]):
+            vector = np.array([0., index * 0.03, 0.])
+            translation = np.array([-index * 150., index * 5., 0.])
+            pixels, _ = cv2.projectPoints(world, vector, translation, intrinsic, None)
+            homography = cv2.getPerspectiveTransform(texture, pixels.reshape(-1, 2).astype(np.float32))
+            images[serial] = cv2.cvtColor(cv2.warpPerspective(pattern, homography, (640, 480), borderValue=255), cv2.COLOR_GRAY2BGR)
+            pose = np.eye(4)
+            pose[:3, :3], _ = cv2.Rodrigues(vector)
+            pose[:3, 3] = translation
+            entries.append({"SerialNumber": serial, "Intrinsic": intrinsic.flatten().tolist(),
+                            "Extrinsic": pose.flatten().tolist(), "Distortion": [0.] * 5})
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            calibration = output / "Calibration640x480.json"
+            calibration.write_text(json.dumps({"CAMERAS": entries}))
+            report = validate(images, {**self.settings, "main_cam_serial": "101"}, calibration, output)
+            self.assertTrue(report["passed"])
+            self.assertGreater(report["points"], 4)
+            self.assertEqual([view["serial"] for view in report["preview_views"]], ["101", "202"])
+            for view in report["preview_views"]:
+                self.assertEqual(cv2.imread(str(output / view["file"])).shape, (480, 640, 3))
+                self.assertEqual(cv2.imread(str(output / view["thumbnail_file"])).shape, (180, 240, 3))
 
     def image(self, extra_ids=()):
         board = create_detector(self.settings).getBoard()

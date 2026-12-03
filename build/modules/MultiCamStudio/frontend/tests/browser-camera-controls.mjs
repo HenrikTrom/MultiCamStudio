@@ -123,6 +123,12 @@ try {
       return route.fulfill({ json: { ...calibration, serverTime: serverTime() } });
     }
     if (path === '/local-api/calibration/latest-json') return route.fulfill({ json: calibrationData });
+    if (path.startsWith('/local-api/calibration/views/')) {
+      const thumbnail = url.searchParams.get('size') === 'thumbnail';
+      const width = thumbnail ? 320 : 1920, height = thumbnail ? 180 : 1080;
+      return route.fulfill({ contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#263c30"/><text x="80" y="100" fill="white">Camera ${path.split('/').at(-1)}</text></svg>` });
+    }
     if (path === '/local-api/calibration/result') return route.fulfill({
       contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="#333"/><rect x="300" y="300" width="80" height="80" stroke="red" stroke-width="5"/></svg>',
     });
@@ -194,7 +200,7 @@ try {
   assert.ok(await page.locator('.page').evaluate((element) => element.scrollWidth <= element.clientWidth), 'Record error fits on mobile');
   await page.screenshot({ path: '/artifacts/mccs-offline-record-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1536, height: 1100 });
-  await navigate('Calibration');
+  await navigate('Multi Camera Calibration');
   const offlineRun = page.getByRole('button', { name: 'Run calibration', exact: true });
   const offlineQuick = page.getByRole('button', { name: 'Quick validation', exact: true });
   for (const button of [toggle, offlineRun, offlineQuick]) {
@@ -217,7 +223,7 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-offline-actions-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1536, height: 1100 });
   serviceAvailable = true;
-  for (const tab of ['Streamer', 'Record', 'Calibration']) {
+  for (const tab of ['Streamer', 'Record', 'Multi Camera Calibration']) {
     await navigate(tab);
     await waitForState(0);
     assert.ok(await toggle.isEnabled(), 'Start is enabled with no images if the control service is available');
@@ -237,7 +243,7 @@ try {
   assert.deepEqual(await visualStyle(page.getByRole('button', { name: 'Start ROS bag', exact: true })),
     enabledCalibrationStyle, 'Start ROS bag shares the capture-action style');
   assert.equal(await page.locator('#frame-topic-error').count(), 0);
-  for (const tab of ['Streamer', 'Record', 'Calibration']) {
+  for (const tab of ['Streamer', 'Record', 'Multi Camera Calibration']) {
     await navigate(tab);
     await waitForState(2);
   }
@@ -247,7 +253,7 @@ try {
   await toggle.click();
   assert.deepEqual(calls, [true, false], 'Repeated clicks cannot submit overlapping service calls');
   await navigate('Record');
-  await navigate('Calibration');
+  await navigate('Multi Camera Calibration');
   assert.ok(await toggle.isEnabled());
   await finishRequest();
   await waitForState(0);
@@ -282,7 +288,7 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-camera-controls-desktop.png', fullPage: true });
 
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const tab of ['Streamer', 'Record', 'Calibration']) {
+  for (const tab of ['Streamer', 'Record', 'Multi Camera Calibration']) {
     await navigate(tab);
     assert.ok(await page.locator('.header-status').isVisible());
     const bounds = await page.locator('.camera-service-controls').boundingBox();
@@ -301,7 +307,7 @@ try {
   await waitForState(2);
 
   await page.setViewportSize({ width: 1536, height: 1100 });
-  await navigate('Calibration');
+  await navigate('Multi Camera Calibration');
   const run = page.getByRole('button', { name: 'Run calibration', exact: true });
   const quick = page.getByRole('button', { name: 'Quick validation', exact: true });
   const delay = page.getByLabel('Capture delay (seconds)', { exact: true });
@@ -334,7 +340,7 @@ try {
   await run.click();
   await countdown.waitFor({ state: 'visible' });
   await navigate('Record');
-  await navigate('Calibration');
+  await navigate('Multi Camera Calibration');
   assert.equal(await delay.inputValue(), '3', 'Delay is remembered across tab changes');
   await countdown.waitFor({ state: 'visible' });
   await page.waitForFunction(() => document.querySelector('[role="timer"]')?.textContent === '1');
@@ -365,11 +371,11 @@ try {
   assert.ok(await page.getByText('Red boxes: duplicate marker IDs · Click the preview to enlarge', { exact: true }).isVisible());
   assert.equal(await page.getByText('Green: detected corners · Red: reprojected corners', { exact: true }).count(), 0);
   assert.ok(await page.getByRole('status').filter({ hasText: 'Duplicate ArUco' }).isVisible());
-  assert.equal(await page.getByText(/Mean reprojection error:/).count(), 0);
+  assert.equal(await page.getByText(/Mean triangulated reprojection error:/).count(), 0);
   await diagnostic.click();
-  assert.ok(await page.locator('.validation-preview.fullscreen').isVisible());
+  assert.ok(await page.getByRole('dialog', { name: 'Validation preview' }).isVisible());
   await page.screenshot({ path: '/artifacts/mccs-duplicate-markers-preview.png', fullPage: true });
-  await diagnostic.click();
+  await page.keyboard.press('Escape');
   calibration.result = { success: true, resultAvailable: true, finishedAt: 2,
     report: { mean_reprojection_error_px: 0.2, points: 57,
       camera_colors: [{ serial: '101', color: '#ef767a' }, { serial: '202', color: '#62b6ff' }] } };
@@ -381,7 +387,148 @@ try {
     ['rgb(239, 118, 122)', 'rgb(98, 182, 255)']);
   await page.screenshot({ path: '/artifacts/mccs-reprojection-legend.png', fullPage: true });
   assert.ok(await page.getByText('Circles: detected · Colored crosses: reprojected', { exact: true }).isVisible());
-  assert.ok(await page.getByText('Mean reprojection error: 0.20 px · 57 shared corners', { exact: true }).isVisible());
+  assert.ok(await page.getByText('Mean triangulated reprojection error: 0.20 px · 57 shared corners', { exact: true }).isVisible());
+
+  await page.setViewportSize({ width: 1536, height: 1100 });
+  calibration.result.report.preview_views = ['101', '202', '303', '404', '505'].map((serial, index) => ({
+    serial, file: `view-${index}-hd.jpg`, thumbnail_file: `view-${index}-thumbnail.jpg`,
+  }));
+  await page.locator('.validation-view-grid').waitFor();
+  assert.equal(await page.locator('.validation-camera-view').count(), 5);
+  const assertCompactGrid = async (columns) => {
+    const tiles = await page.locator('.validation-camera-view').evaluateAll((buttons) => buttons.map((button) => {
+      const tile = button.getBoundingClientRect();
+      const image = button.querySelector('img');
+      const bounds = image.getBoundingClientRect();
+      return { x: tile.x, y: tile.y, width: tile.width, imageHeight: bounds.height, src: image.src };
+    }));
+    assert.ok(tiles[1].x > tiles[0].x && tiles[1].y === tiles[0].y, 'Camera thumbnails share a row');
+    assert.ok(tiles[columns].y > tiles[0].y && tiles[columns].x === tiles[0].x, 'Additional cameras wrap into rows');
+    assert.ok(tiles.every((tile) => tile.width <= 160 && tile.imageHeight <= 90), 'Pre-click previews remain compact');
+    assert.ok(tiles.every((tile) => tile.src.includes('size=thumbnail')), 'The grid uses small thumbnail assets');
+  };
+  await assertCompactGrid(3);
+  for (const serial of ['101', '202']) {
+    const tile = page.getByRole('button', { name: `Enlarge validation for camera ${serial}` });
+    await tile.click();
+    const viewer = page.getByRole('dialog', { name: `Camera ${serial} · Validation` });
+    await viewer.waitFor();
+    await page.waitForFunction(() => document.querySelector('.validation-image-dialog img')?.naturalWidth === 1920);
+    assert.equal(await viewer.locator('img').count(), 1, 'Fullscreen contains only the selected camera');
+    assert.ok((await viewer.locator('img').getAttribute('src')).includes(`/views/${serial}?size=hd`));
+    const fitted = await viewer.locator('img').boundingBox();
+    await viewer.getByRole('button', { name: 'Zoom in', exact: true }).click();
+    assert.ok((await viewer.locator('img').boundingBox()).width > fitted.width);
+    await viewer.getByRole('button', { name: 'Actual size', exact: true }).click();
+    assert.equal((await viewer.locator('img').boundingBox()).width, 1920);
+    if (serial === '101') {
+      const viewport = viewer.locator('.validation-image-viewport');
+      const position = () => viewport.evaluate((element) => ({ left: element.scrollLeft, top: element.scrollTop }));
+      const bounds = await viewport.boundingBox();
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      assert.equal(await viewport.evaluate((element) => getComputedStyle(element).cursor), 'grab');
+      const before = await position();
+      await page.mouse.move(x, y);
+      await page.mouse.down({ button: 'left' });
+      assert.equal(await viewport.evaluate((element) => getComputedStyle(element).cursor), 'grabbing');
+      await page.mouse.move(x - 80, y - 50, { steps: 6 });
+      const dragged = await position();
+      assert.equal(dragged.left - before.left, 80, 'Left-drag pans horizontally with the image');
+      assert.equal(dragged.top - before.top, 50, 'Left-drag pans vertically with the image');
+      await page.mouse.move(x - 50, y - 30, { steps: 4 });
+      const reversed = await position();
+      assert.equal(reversed.left - before.left, 50, 'Dragging back reverses horizontal pan');
+      assert.equal(reversed.top - before.top, 30, 'Dragging back reverses vertical pan');
+      // Capture keeps the gesture active outside the image viewport and ends it
+      // on release there, so subsequent mouse movement cannot leave it stuck.
+      await page.mouse.move(x - 50, 10, { steps: 4 });
+      await page.mouse.up({ button: 'left' });
+      const released = await position();
+      await page.mouse.move(x, y, { steps: 4 });
+      assert.deepEqual(await position(), released, 'Releasing outside the viewport stops panning');
+      assert.equal(await viewport.evaluate((element) => element.classList.contains('panning')), false);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(x - 30, y - 20, { steps: 4 });
+      await page.mouse.up({ button: 'right' });
+      assert.deepEqual(await position(), released, 'Right-drag does not pan the validation image');
+    }
+    await viewer.getByRole('button', { name: 'Fit to screen', exact: true }).click();
+    assert.equal((await viewer.locator('img').boundingBox()).width, fitted.width);
+    assert.equal(await viewer.locator('.validation-image-viewport').evaluate((element) => element.classList.contains('can-pan')), false,
+      'A fitted image does not advertise panning');
+    await page.keyboard.press('Escape');
+    await viewer.waitFor({ state: 'hidden' });
+    assert.ok(await tile.evaluate((button) => button === document.activeElement), 'Closing restores keyboard focus');
+  }
+  await page.screenshot({ path: '/artifacts/mccs-validation-camera-grid.png', fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Enlarge validation for camera 202' }).click();
+  const mobileViewer = page.getByRole('dialog', { name: 'Camera 202 · Validation' });
+  await mobileViewer.waitFor();
+  assert.equal(Math.round((await mobileViewer.boundingBox()).width), 390);
+  await mobileViewer.getByRole('button', { name: 'Zoom in', exact: true }).click();
+  await mobileViewer.getByRole('button', { name: 'Next camera', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Camera 303 · Validation' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.validation-image-dialog img')?.naturalWidth === 1920);
+  assert.equal(await page.getByRole('dialog').locator('img').count(), 1);
+  assert.ok((await page.getByRole('dialog').locator('img').getAttribute('src')).includes('/views/303?size=hd'));
+  assert.ok(await page.getByRole('dialog').getByRole('button', { name: 'Zoom out', exact: true }).isDisabled(), 'Changing cameras resets zoom to fit');
+  await page.getByRole('dialog').getByRole('button', { name: 'Previous camera', exact: true }).click();
+  await mobileViewer.waitFor();
+  await page.keyboard.press('ArrowLeft');
+  await page.getByRole('dialog', { name: 'Camera 101 · Validation' }).waitFor();
+  await page.keyboard.press('ArrowLeft');
+  await page.getByRole('dialog', { name: 'Camera 505 · Validation' }).waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: 'Next camera', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Camera 101 · Validation' }).waitFor();
+  await page.keyboard.press('ArrowRight');
+  await mobileViewer.waitFor();
+  await page.screenshot({ path: '/artifacts/mccs-validation-camera-zoom-mobile.png' });
+  await mobileViewer.getByRole('button', { name: 'Close validation image', exact: true }).click();
+  await assertCompactGrid(2);
+  await page.setViewportSize({ width: 1536, height: 1100 });
+
+  // Both secure clipboard writes and the HTTP/denied-permission fallback copy
+  // the exact JSON, report success only when it was copied, and restore focus.
+  await page.evaluate(() => {
+    window.__copiedText = '';
+    window.__selectionCopies = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true,
+      value: { writeText: async (text) => { window.__copiedText = text; } } });
+    document.addEventListener('copy', () => window.__selectionCopies.push(document.getSelection().toString()));
+  });
+  await page.getByRole('button', { name: 'Copy calibration', exact: true }).click();
+  await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+  assert.deepEqual(JSON.parse(await page.evaluate(() => window.__copiedText)), calibrationData);
+  for (const unavailable of [true, false]) {
+    const previousCopies = await page.evaluate(() => window.__selectionCopies.length);
+    await page.evaluate((unavailable) => Object.defineProperty(navigator, 'clipboard', { configurable: true,
+      value: unavailable ? undefined : { writeText: async () => { throw new Error('Permission denied'); } } }), unavailable);
+    await page.getByRole('button', { name: 'Copied', exact: true }).click();
+    await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+    await page.waitForFunction((previous) => window.__selectionCopies.length > previous, previousCopies);
+    const copied = await page.evaluate(() => window.__selectionCopies.at(-1));
+    assert.deepEqual(JSON.parse(copied), calibrationData);
+    assert.equal(await page.locator('textarea').count(), 0);
+    assert.ok(await page.getByRole('button', { name: 'Copied', exact: true }).evaluate((button) => document.activeElement === button));
+  }
+  await page.evaluate(() => {
+    window.__originalExecCommand = document.execCommand;
+    document.execCommand = () => false;
+  });
+  await page.getByRole('button', { name: 'Copied', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'Clipboard access was denied by the browser' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Copied', exact: true }).count(), 0);
+  assert.equal(await page.locator('textarea').count(), 0);
+  await page.evaluate(() => { document.execCommand = window.__originalExecCommand; });
+
+  for (const name of ['Eye-Hand Calibration', 'Single Camera Calibration', 'Stereo Camera Calibration', 'Color Calibration']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await page.getByRole('heading', { name, exact: true }).waitFor();
+    await page.getByRole('status').filter({ hasText: 'Under construction' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Run calibration', exact: true }).count(), 0);
+  }
+  await navigate('Multi Camera Calibration');
 
   await page.setViewportSize({ width: 1536, height: 1100 });
   const heatmaps = page.getByRole('region', { name: 'Corner coverage heatmaps' });
@@ -581,7 +728,7 @@ try {
     const accent = await bag.locator('.button-record-dot').evaluate((dot) => getComputedStyle(dot).backgroundColor);
     assert.equal(accent, 'rgb(245, 139, 129)');
     assert.equal(await frameButton.locator('svg').evaluate((icon) => getComputedStyle(icon).color), accent);
-    await navigate('Calibration');
+    await navigate('Multi Camera Calibration');
     await page.getByLabel('Capture delay (seconds)', { exact: true }).fill('10');
     await page.waitForFunction(() => {
       const buttons = [...document.querySelectorAll('.calibration-start-button')];
@@ -603,7 +750,7 @@ try {
   await assertThemeActions('light');
   await page.screenshot({ path: '/artifacts/mccs-record-actions-light.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('PASS: camera controls/countdown; mouse and touch 3D orbit, touch release/cancellation, unrestricted vertical turns, stable reference selection, pan/zoom; shared action styles and red icons in both themes');
+  console.log('PASS: individual HD camera views, fullscreen zoom, left-drag panning and focus restoration; clipboard API and HTTP/permission fallbacks; calibration placeholder tabs; camera controls/countdown; mouse and touch 3D orbit; shared action styles in both themes');
 } finally {
   clearTimeout(captureTimer);
   await browser.close();

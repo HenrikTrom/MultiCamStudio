@@ -106,7 +106,13 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
       process.exit(1);
     }
     writeFileSync(process.argv[3]+'/back_projeced3d.jpg','preview');
-    writeFileSync(process.argv[3]+'/validation.json',JSON.stringify({passed:!config.__reject,points:10,mean_reprojection_error_px:config.__reject?20:0.2}));
+    const views=config.serial_numbers.map((serial,index)=>({serial,file:'view-'+index+'-hd.jpg',thumbnail_file:'view-'+index+'-thumbnail.jpg'}));
+    for(const view of views){
+      writeFileSync(process.argv[3]+'/'+view.file,'HD camera '+view.serial);
+      writeFileSync(process.argv[3]+'/'+view.thumbnail_file,'thumbnail camera '+view.serial);
+    }
+    writeFileSync(process.argv[3]+'/validation.json',JSON.stringify({passed:!config.__reject,points:10,
+      preview_views:views,mean_reprojection_error_px:config.__reject?20:0.2}));
     process.exit(config.__reject?1:0);`);
   const heatmapScript = await mock('heatmaps', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
     const session=process.argv[2],config=JSON.parse(readFileSync(session+'/settings.json'));
@@ -245,6 +251,17 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     assert.notEqual(state.cameraInfo.pid, cameraInfoPid, 'A full calibration relaunches the camera-info node');
     cameraInfoPid = state.cameraInfo.pid;
     assert.equal(state.result.resultAvailable, true);
+    assert.deepEqual(state.result.report.preview_views.map((view) => view.serial), config.serial_numbers);
+    for (const serial of config.serial_numbers) {
+      const hd = await fetch(base + '/local-api/calibration/views/' + serial);
+      assert.equal(hd.headers.get('content-type'), 'image/jpeg');
+      assert.equal(await hd.text(), 'HD camera ' + serial);
+      const thumbnail = await fetch(base + '/local-api/calibration/views/' + serial + '?size=thumbnail');
+      assert.equal(await thumbnail.text(), 'thumbnail camera ' + serial);
+      assert.equal((await fetch(base + '/local-api/calibration/views/' + serial, { method: 'HEAD' })).status, 200);
+    }
+    assert.equal((await fetch(base + '/local-api/calibration/views/unknown')).status, 404);
+    assert.equal((await fetch(base + '/local-api/calibration/views/101?size=invalid')).status, 404);
     assert.deepEqual(Object.values(state.stages), ['success', 'success', 'success']);
     assert.deepEqual(state.heatmaps.cameras.map((camera) => camera.serial), config.serial_numbers);
     assert.equal(state.heatmaps.session, state.sessionDirectory.split('/').at(-1));
@@ -290,6 +307,8 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
       assert.equal(status.cameraInfo.running, infoEnabled, 'Camera info does not depend on the TF flag');
       if (infoEnabled) assert.equal(status.cameraInfo.calibration, publishedPath);
       restoredInfoPid = status.cameraInfo.pid;
+      const view = await fetch(`http://127.0.0.1:${server.address().port}/local-api/calibration/views/202`);
+      assert.equal(await view.text(), 'HD camera 202', 'Individual views survive an API restart');
     } finally {
       await restored.close();
       server.closeAllConnections();

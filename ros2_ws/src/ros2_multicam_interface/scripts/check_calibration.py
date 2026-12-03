@@ -23,24 +23,42 @@ REPROJECTION_COLORS = ("#ef767a", "#62b6ff", "#ffc857", "#ba9aff",
 
 
 def save_reprojection_preview(images, observations, projected, output):
-    """Bound the presentation image; all validation math uses original pixels."""
+    """Save independent HD views and small tiles; math stays in source pixels.
+
+    projected[target][source] contains the source camera's board pose projected
+    into the target image. Keep the bounded mosaic for older API clients.
+    """
     columns = min(3, math.ceil(math.sqrt(len(images))))
     rows = math.ceil(len(images) / columns)
     first = next(iter(images.values()))
     scale = min(1., (1920 // columns) / first.shape[1], (1080 // rows) / first.shape[0])
     width, height = max(1, round(first.shape[1] * scale)), max(1, round(first.shape[0] * scale))
     preview = np.zeros((height * rows, width * columns, 3), dtype=np.uint8)
-    legend = []
+    legend = [{"serial": serial, "color": REPROJECTION_COLORS[index % len(REPROJECTION_COLORS)]}
+              for index, serial in enumerate(images)]
     for index, (serial, image) in enumerate(images.items()):
-        color = REPROJECTION_COLORS[index % len(REPROJECTION_COLORS)]
-        bgr = tuple(int(color[offset:offset + 2], 16) for offset in (5, 3, 1))
-        tile = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
-        for observed, predicted in zip(observations[serial], projected[serial]):
-            cv2.circle(tile, tuple(np.round(observed * scale).astype(int)), 3, (235, 239, 237), 1)
-            cv2.drawMarker(tile, tuple(np.round(predicted * scale).astype(int)), bgr, cv2.MARKER_CROSS, 9, 1)
+        hd_scale = min(1., 1920 / image.shape[1], 1080 / image.shape[0])
+        hd_size = (max(1, round(image.shape[1] * hd_scale)), max(1, round(image.shape[0] * hd_scale)))
+        hd = cv2.resize(image, hd_size, interpolation=cv2.INTER_AREA)
+        for observed in observations[serial]:
+            cv2.circle(hd, tuple(np.round(observed * hd_scale).astype(int)), 4, (235, 239, 237), 1)
+        for source in legend:
+            color = source["color"]
+            bgr = tuple(int(color[offset:offset + 2], 16) for offset in (5, 3, 1))
+            for predicted in projected[serial][source["serial"]]:
+                pixel = predicted * hd_scale
+                if np.isfinite(pixel).all() and -25 <= pixel[0] <= hd_size[0] + 25 and -25 <= pixel[1] <= hd_size[1] + 25:
+                    cv2.drawMarker(hd, tuple(np.round(pixel).astype(int)),
+                                   bgr, cv2.MARKER_CROSS, 25, 1)
+        thumbnail_scale = min(1., 320 / hd_size[0], 180 / hd_size[1])
+        thumbnail = cv2.resize(hd, (max(1, round(hd_size[0] * thumbnail_scale)),
+                                   max(1, round(hd_size[1] * thumbnail_scale))), interpolation=cv2.INTER_AREA)
+        for name, view in ((f"view-{index}-hd.jpg", hd), (f"view-{index}-thumbnail.jpg", thumbnail)):
+            if not cv2.imwrite(str(output / name), view):
+                raise OSError("Could not save validation camera view")
+        tile = cv2.resize(hd, (width, height), interpolation=cv2.INTER_AREA)
         y, x = (index // columns) * height, (index % columns) * width
         preview[y:y + height, x:x + width] = tile
-        legend.append({"serial": serial, "color": color})
     if not cv2.imwrite(str(output / "back_projeced3d.jpg"), preview):
         raise OSError("Could not save validation preview")
     return legend
@@ -96,7 +114,7 @@ def save_duplicate_preview(views, duplicates, output):
     ]}, indent=2) + "\n")
 
 
-def detect_patterns(images, settings, output):
+def detect_patterns(images, settings, output, return_ids=False):
     detector = create_detector(settings)
     detected = {}
     duplicates, views, missing = {}, [], []
@@ -131,7 +149,37 @@ def detect_patterns(images, settings, output):
     common = sorted(set.intersection(*(set(points) for points in detected.values())))
     if len(common) < 4:
         raise ValueError("At least four common ChArUco corners must be visible in all cameras")
-    return {sn: np.array([detected[sn][index] for index in common], dtype=float) for sn in images}
+    observations = {sn: np.array([detected[sn][index] for index in common], dtype=float) for sn in images}
+    return (observations, common) if return_ids else observations
+
+
+def reproject_all_views(observations, cameras, board_points):
+    """Estimate the board in each source view, then project into every target.
+
+    A pixel from one camera cannot be drawn directly onto another camera's
+    image. Transform the independently estimated board poses through world
+    coordinates, honoring both cameras' extrinsics and lens distortion.
+    """
+    projected = {serial: {} for serial in observations}
+    board_points = np.asarray(board_points, dtype=float)
+    for source, detected in observations.items():
+        camera = cameras[source]
+        ok, rotation, translation = cv2.solvePnP(board_points, detected, camera["K"], camera["distortion"])
+        if not ok:
+            raise ValueError("Could not estimate board pose in camera " + source)
+        board_rotation, _ = cv2.Rodrigues(rotation)
+        source_points = board_points @ board_rotation.T + translation.reshape(3)
+        world_points = (source_points - camera["pose"][:3, 3]) @ camera["pose"][:3, :3]
+        for target in observations:
+            camera = cameras[target]
+            target_points = world_points @ camera["pose"][:3, :3].T + camera["pose"][:3, 3]
+            rotation, _ = cv2.Rodrigues(camera["pose"][:3, :3])
+            coordinates, _ = cv2.projectPoints(world_points, rotation, camera["pose"][:3, 3],
+                                               camera["K"], camera["distortion"])
+            coordinates = coordinates.reshape(-1, 2)
+            coordinates[target_points[:, 2] <= 0] = np.nan
+            projected[target][source] = coordinates
+    return projected
 
 
 def triangulate_and_reproject(observations, cameras):
@@ -180,8 +228,10 @@ def validate(images, settings, calibration_file, output, threshold=5.0):
             raise ValueError("Calibration resolution does not match the ROS images")
     elif not match or tuple(map(int, match.groups())) != (width, height):
         raise ValueError("Cannot verify calibration resolution against the ROS images")
-    observations = detect_patterns(images, settings, output)
-    projected, errors = triangulate_and_reproject(observations, cameras)
+    observations, common = detect_patterns(images, settings, output, return_ids=True)
+    _, errors = triangulate_and_reproject(observations, cameras)
+    board_points = create_detector(settings).getBoard().getChessboardCorners()[common]
+    projected = reproject_all_views(observations, cameras, board_points)
     serial = settings["main_cam_serial"]
     if serial not in images:
         raise ValueError("main_cam_serial must be a configured camera")
@@ -192,6 +242,9 @@ def validate(images, settings, calibration_file, output, threshold=5.0):
         "max_reprojection_error_px": float(np.max(values)), "threshold_px": threshold,
         "points": len(observations[serial]), "width": width, "height": height,
         "camera_colors": legend,
+        "preview_views": [{"serial": sn, "file": f"view-{index}-hd.jpg",
+                           "thumbnail_file": f"view-{index}-thumbnail.jpg"}
+                          for index, sn in enumerate(images)],
         "per_camera_mean_px": {sn: float(np.mean(error)) for sn, error in errors.items()},
         "calibration_file": str(calibration_file)}
     (output / "validation.json").write_text(json.dumps(report, indent=2) + "\n")

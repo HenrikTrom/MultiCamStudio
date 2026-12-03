@@ -7,7 +7,7 @@ import tempfile
 import cv2
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from check_calibration import load_calibration, triangulate_and_reproject, validate
+from check_calibration import load_calibration, reproject_all_views, triangulate_and_reproject, validate
 
 points = np.array([[-120, -70, 1400], [80, -50, 1550], [-60, 90, 1600], [100, 100, 1700]], dtype=float)
 cameras, observations, entries = {}, {}, []
@@ -26,6 +26,28 @@ for index, sn in enumerate(['101', '202', '303']):
                     'Extrinsic': pose.flatten().tolist(), 'Distortion': distortion.tolist()})
 projected, errors = triangulate_and_reproject(observations, cameras)
 assert max(float(np.max(error)) for error in errors.values()) < 0.001, errors
+
+# Each source camera independently estimates the same planar board, then its
+# estimate must land on the board detections in every other distorted view.
+board = np.array([[0, 0, 0], [80, 0, 0], [160, 0, 0], [0, 80, 0], [80, 80, 0], [160, 80, 0]], dtype=float)
+board_rotation, _ = cv2.Rodrigues(np.array([0.1, -0.2, 0.05]))
+world = board @ board_rotation.T + [-80, -40, 1400]
+board_observations = {}
+for sn, camera in cameras.items():
+    rotation, _ = cv2.Rodrigues(camera['pose'][:3, :3])
+    observed, _ = cv2.projectPoints(world, rotation, camera['pose'][:3, 3], camera['K'], camera['distortion'])
+    board_observations[sn] = observed.reshape(-1, 2)
+all_views = reproject_all_views(board_observations, cameras, board)
+for target in cameras:
+    assert set(all_views[target]) == set(cameras)
+    for source in cameras:
+        np.testing.assert_allclose(all_views[target][source], board_observations[target], atol=0.001)
+perturbed = {sn: detected.copy() for sn, detected in board_observations.items()}
+perturbed['202'][:, 0] += 3
+shifted = reproject_all_views(perturbed, cameras, board)
+for target in cameras:
+    assert np.max(np.abs(shifted[target]['202'] - all_views[target]['202'])) > 1
+    np.testing.assert_array_equal(shifted[target]['101'], all_views[target]['101'])
 with tempfile.TemporaryDirectory() as temporary:
     path = Path(temporary) / 'Calibration640x480.json'
     path.write_text(json.dumps({'CAMERAS': entries}))

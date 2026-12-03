@@ -93,6 +93,14 @@ network when discovery and transport settings permit it; high-resolution rigs
 need sufficient bandwidth. Select a transport compatible with both processes
 using ``FASTDDS_BUILTIN_TRANSPORTS`` when using Fast DDS.
 
+.. note::
+
+   **Docker troubleshooting:** On some setups, the camera-streaming container
+   also needs host IPC for images to reach MCCS. Add ``ipc: host`` under the camera
+   publisher's service in its Compose file (or use ``--ipc=host`` with
+   ``docker run``), then recreate that container. MCCS's supplied Compose file
+   already enables host IPC.
+
 Jazzy is the supported application environment. Test other ROS distributions
 against the actual message definitions, middleware, QoS, and discovery settings
 in your rig before relying on them for capture.

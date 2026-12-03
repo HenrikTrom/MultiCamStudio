@@ -72,6 +72,11 @@ IPC and compatible user permissions, `FASTDDS_BUILTIN_TRANSPORTS=DEFAULT` enable
 shared memory. See the [Fast DDS Docker requirements](https://fast-dds.docs.eprosima.com/en/v2.14.7/docker/shm_docker.html).
 The ROS domain must match the publishers. `rmw_cyclonedds_cpp` is also installed.
 
+**Docker troubleshooting:** If camera images do not reach MCCS, the camera-streaming
+container may also need host IPC. Add `ipc: host` to the camera publisher's Compose
+service (or `--ipc=host` to `docker run`), then recreate that container. MCCS's
+supplied Compose file already enables host IPC.
+
 Every tab exposes the same topics-online dashboard and Start/Stop buttons.
 `POST /local-api/camera-stream/start` calls `ROS_CAMERA_CONTROL_SERVICE` with
 `data: true`; `/stop` uses `data: false`. These routes control acquisition,
@@ -216,8 +221,10 @@ executable and its encoder/frame-rate settings have been removed.
    new synchronized ROS image set, detects shared ChArUco corners, undistorts
    observations, triangulates them, and reprojects through each camera's full
    pose and lens distortion. At least four shared corners in all cameras are
-   required. The preview shows neutral detected circles and camera-colored reprojection
-   crosses, with a matching serial-number legend.
+   required. The preview shows individual camera tiles with neutral detected
+   circles. It also estimates the board pose independently in each camera and
+   projects each estimate into every view as colored crosses, with a matching
+   source-camera serial legend. Click a tile for its HD image and zoom controls.
 5. A candidate is published only after validation passes. The default mean
    reprojection limit is **5 px**, configurable through
    `CALIBRATION_MAX_REPROJECTION_ERROR_PX`. The GUI shows the measured error.
@@ -732,12 +739,21 @@ is one. Python validation uses the same queue-budget policy. Saving at 1 Hz redu
 output frequency but does not reduce source ROS traffic or guarantee PNG/disk
 throughput for eight 25 MP cameras.
 
-Validation produces a presentation mosaic bounded by 1920 × 1080: neutral circles
-are detections, and crosses have a distinct color for each of up to eight cameras.
-The report's `camera_colors` maps serials to the exact marker colors. A compact
-legend appears below the image and in its enlarged view, with no text burned into
-the image. All reprojection errors are calculated in original image coordinates;
-legacy saved reports/images keep their existing red/green explanation.
+Validation saves an independent image for every camera, bounded by 1920 × 1080
+without upscaling or changing aspect ratio, plus thumbnails bounded by 320 × 180.
+The compact preview grid shows three columns on desktop and two on mobile,
+with images displayed at up to 160 × 90. Click a camera tile to open that camera
+in a fullscreen viewer with zoom, actual-size and fit controls. Hold the left
+mouse button and drag the zoomed image to pan, or use the scrollbars. Left/right arrows
+and the Left/Right keys cycle through camera perspectives, returning to the first
+after the last. Switching cameras resets zoom to fit. Neutral circles show detections. Thin, enlarged
+crosses show the board poses estimated from every source camera, projected into
+the displayed camera using the calibrated transforms and lens distortion.
+The report's `camera_colors` maps source serials to colors; `preview_views` lists
+the HD and thumbnail files. A matching legend appears below the grid and in the
+viewer. The mean error still measures triangulated reprojections in original
+image pixels. A bounded mosaic is retained for older clients. Run Quick
+validation to generate individual HD views for a legacy saved result.
 
 The additional native/ROS regression is `test/test_preview_rigs.py`. It checks a
 real 5064 × 5064 RGB8 image, bounded overview encoding, original-pixel ROI colors,

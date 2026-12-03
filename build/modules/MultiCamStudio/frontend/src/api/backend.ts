@@ -239,6 +239,7 @@ export type CalibrationStatus = {
   result: { success: boolean; error: string; resultAvailable: boolean; finishedAt?: number;
     previewKind?: "duplicate-markers";
     report?: { mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number;
+      preview_views?: Array<{ serial: string; file: string; thumbnail_file: string }>;
       camera_colors?: Array<{ serial: string; color: string }> } } | null;
   logs: ProcessLogLine[];
 };

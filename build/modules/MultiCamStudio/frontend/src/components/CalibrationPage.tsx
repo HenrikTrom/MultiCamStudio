@@ -7,6 +7,8 @@ import LogPanel from "./LogPanel";
 import Calibration3DDialog from "./Calibration3DDialog";
 import { CameraControls, useCameraService } from "./CameraService";
 import ActionError from "./ActionError";
+import { copyText } from "../clipboard";
+import ValidationImageDialog from "./ValidationImageDialog";
 
 const stages: Array<{ id: CalibrationStage; label: string }> = [
   { id: "capture", label: "Capture" }, { id: "calibrate", label: "Calibrate" }, { id: "validate", label: "Validate" },
@@ -29,7 +31,9 @@ export default function CalibrationPage() {
   const [latestAvailable, setLatestAvailable] = useState(false);
   const [guideExpanded, setGuideExpanded] = useState(false);
   const [previewMissing, setPreviewMissing] = useState(false);
-  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [expandedPreview, setExpandedPreview] = useState<{
+    views: Array<{ src: string; title: string }>; initialIndex: number;
+  } | null>(null);
   const [expandedHeatmap, setExpandedHeatmap] = useState<string | null>(null);
   const [show3D, setShow3D] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -103,10 +107,11 @@ export default function CalibrationPage() {
     finally { setBusy(false); }
   };
   const copy = async () => {
+    setError(""); setCopied(false);
     try {
       const response = await apiFetch(latestCalibrationJsonUrl);
       if (!response.ok) throw new Error("No calibration available");
-      await navigator.clipboard.writeText(await response.text()); setCopied(true);
+      await copyText(await response.text()); setCopied(true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not copy calibration"); }
   };
   const running = busy || status?.running;
@@ -115,8 +120,12 @@ export default function CalibrationPage() {
   const showCountdown = Boolean(status?.running && status.captureStartsAt != null && countdown && countdown > 0);
   const duplicatePreview = status?.result?.previewKind === "duplicate-markers";
   const previewColors = !duplicatePreview ? status?.result?.report?.camera_colors ?? [] : [];
+  const previewViews = !duplicatePreview ? status?.result?.report?.preview_views ?? [] : [];
+  const previewVersion = status?.result?.finishedAt ?? 0;
+  const viewUrl = (serial: string, size: "hd" | "thumbnail") => assetUrl(
+    `/local-api/calibration/views/${encodeURIComponent(serial)}?size=${size}&v=${previewVersion}`);
   return <div className="page">
-    <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Calibration</h1>
+    <header className="page-header"><div><p className="eyebrow">Lens alignment</p><h1>Multi Camera Calibration</h1>
       <p>Capture synchronized images, solve camera parameters, and validate against live ROS images.</p></div><CameraControls /></header>
     {(error || connectionError) && <p className="settings-error" role="alert">{error || connectionError}</p>}
     <section className={`step-strip surface${showCountdown ? " counting-down" : ""}`}>
@@ -165,19 +174,32 @@ export default function CalibrationPage() {
       <section className="surface preview-card">
         <div className="section-title"><div className="title-icon"><Image size={19} /></div><div><h2>Validation preview</h2><p>{duplicatePreview
           ? "Red boxes: duplicate marker IDs · Click the preview to enlarge"
-          : status?.result?.report?.camera_colors?.length ? "Circles: detected · Colored crosses: reprojected" : "Green: detected corners · Red: reprojected corners"}</p></div></div>
-        {previewMissing && demoMode ? <div className="validation-preview"><p>Add the calibrated board image configured in demo/config.json.</p></div> : status?.result?.resultAvailable && !status.running ? <button className={`validation-preview expandable${previewExpanded ? " fullscreen" : ""}`} onClick={() => setPreviewExpanded(!previewExpanded)}>
-          <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${status.result.finishedAt ?? 0}`} alt={duplicatePreview
+          : previewViews.length ? "Circles: detected · Cross colors: board pose from each camera · Click a view for HD and zoom"
+            : status?.result?.report?.camera_colors?.length ? "Circles: detected · Colored crosses: reprojected" : "Green: detected corners · Red: reprojected corners"}</p></div></div>
+        {previewMissing && demoMode ? <div className="validation-preview"><p>Add the calibrated board image configured in demo/config.json.</p></div> : status?.result?.resultAvailable && !status.running ? previewViews.length > 0
+          ? <div className="validation-view-grid">{previewViews.map(({ serial }, index) => <button key={serial} type="button"
+            className="validation-camera-view expandable" aria-label={`Enlarge validation for camera ${serial}`}
+            onClick={() => setExpandedPreview({ initialIndex: index, views: previewViews.map(({ serial }) => ({
+              src: viewUrl(serial, "hd"), title: `Camera ${serial} · Validation`,
+            })) })}>
+            <img className="calibration-result" src={viewUrl(serial, "thumbnail")} alt={`Camera ${serial}: back-projections from all camera views`} />
+            <strong>Camera {serial}</strong>
+          </button>)}</div>
+          : <button className="validation-preview expandable" aria-label="Enlarge validation preview"
+            onClick={() => setExpandedPreview({ initialIndex: 0,
+              views: [{ src: `${assetUrl(calibrationResultUrl)}?v=${previewVersion}`, title: "Validation preview" }] })}>
+          <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${previewVersion}`} alt={duplicatePreview
             ? "Validation camera images with duplicate marker IDs highlighted in red"
             : "Calibration reprojection for each camera"} onError={() => setPreviewMissing(true)} />
-          {previewExpanded && previewColors.length > 0 && <ReprojectionLegend colors={previewColors} />}
         </button> : <div className="validation-preview"><p>{running ? "Waiting for validation…" : "Run calibration or quick validation to check the result."}</p></div>}
         {!duplicatePreview && !status?.running && status?.result?.resultAvailable && Boolean(status.result.report?.camera_colors?.length) &&
-          !previewExpanded && <ReprojectionLegend colors={previewColors} />}
+          <ReprojectionLegend colors={previewColors} />}
+        {!demoMode && !duplicatePreview && !status?.running && status?.result?.resultAvailable && previewViews.length === 0 &&
+          <p className="recorder-note">Run Quick validation to generate individual HD camera views for this saved calibration.</p>}
         {status?.result && !status.running && !(demoMode && previewMissing) && <p className={status.result.success ? "settings-success" : "settings-error"} role="status">
           {status.result.success ? (demoMode ? "Saved calibration preview · UI demo" : "Calibration validation passed.") : status.result.error}
         </p>}
-        {status?.result?.report && <p className="recorder-note">Mean reprojection error: {status.result.report.mean_reprojection_error_px.toFixed(2)} px · {status.result.report.points} shared corners</p>}
+        {status?.result?.report && <p className="recorder-note">Mean triangulated reprojection error: {status.result.report.mean_reprojection_error_px.toFixed(2)} px · {status.result.report.points} shared corners</p>}
         <div className="calibration-result-actions">
           <button className="secondary-button" disabled={!latestAvailable || Boolean(running)} onClick={() => setShow3D(true)}><Box size={15} />3D view</button>
           {demoMode && !latestAvailable && <small className="recorder-note">Add a valid calibration JSON configured in demo/config.json to enable the 3D view.</small>}
@@ -200,6 +222,9 @@ export default function CalibrationPage() {
       </button>)}</div>
     </section>}
     <LogPanel title="Calibration output" logs={logs} onClear={() => setLogs([])} />
+    {expandedPreview && <ValidationImageDialog views={expandedPreview.views} initialIndex={expandedPreview.initialIndex}
+      legend={previewColors.length > 0 ? <ReprojectionLegend colors={previewColors} /> : undefined}
+      onClose={() => setExpandedPreview(null)} />}
     {heatmap && <button className="validation-preview expandable fullscreen heatmap-expanded"
       aria-label={`Close corner coverage for camera ${heatmap.serial}`} onClick={() => setExpandedHeatmap(null)}>
       <img className="calibration-result" src={assetUrl(heatmap.url)} alt={`Enlarged corner coverage heatmap for camera ${heatmap.serial}`} />

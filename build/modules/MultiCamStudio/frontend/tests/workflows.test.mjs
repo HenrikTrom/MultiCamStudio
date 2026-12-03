@@ -491,3 +491,303 @@ test('offline heatmaps are discovered and restored after restarting the API', as
     } finally { await api.close(); }
   }
 });
+
+test('single-camera calibration selects one image topic, isolates results, cancels and preserves successful output', { timeout: 20000 }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'mccs-single-calibration-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const configPath = join(root, 'settings.json');
+  const config = { serial_numbers: ['101', '202'], main_cam_serial: '101',
+    calibration_capture_frames: 3, calibration_capture_interval_ms: 500,
+    pattern_size_first: 11, pattern_size_second: 7, charuco_params_dict: 0,
+    charuco_params_marker_border_pixel: 1, charuco_params_border_size: 1,
+    charuco_params_square_size: 80, charuco_params_marker_to_square_ratio: 0.75 };
+  await writeFile(configPath, JSON.stringify(config));
+  const mock = async (name, code) => {
+    const path = join(root, name + '.mjs');
+    await writeFile(path, `#!${process.execPath}\n` + code, { mode: 0o755 });
+    return path;
+  };
+  const capture = await mock('capture', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+    const config=JSON.parse(readFileSync(process.argv[2]));const directory=process.argv[3];
+    mkdirSync(directory);mkdirSync(directory+'/images');
+    if(config.__wait){console.log(JSON.stringify({event:'progress',frames:1,target_frames:3}));
+      process.on('SIGTERM',()=>process.exit(1));setInterval(()=>{},1000);
+    }else{
+      const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/wAAAABJRU5ErkJggg==','base64');
+      for(const sn of config.serial_numbers)for(let i=1;i<=3;i++)
+        writeFileSync(directory+'/images/cam'+sn+'-'+String(i).padStart(4,'0')+'.png',png);
+      writeFileSync(directory+'/session.json',JSON.stringify({status:'complete',capture_format:'png',calibration_capture:true,
+        frames:3,width:160,height:120}));
+    }`);
+  const heatmapScript = await mock('heatmaps', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+    const session=process.argv[2],config=JSON.parse(readFileSync(session+'/settings.json'));
+    mkdirSync(session+'/heatmaps');
+    const cameras=config.serial_numbers.map(serial=>({serial,file:'cam'+serial+'.svg',total_frames:3,detected_frames:3,
+      corner_observations:30,grid_coverage_pct:40,border_coverage_pct:10}));
+    for(const camera of cameras)writeFileSync(session+'/heatmaps/'+camera.file,'<svg xmlns="http://www.w3.org/2000/svg"/>');
+    writeFileSync(session+'/heatmaps/summary.json',JSON.stringify({cameras}));`);
+  const singleCalibrator = await mock('solver', `import {writeFileSync,readFileSync} from 'node:fs';
+    const session=process.argv[2],config=JSON.parse(readFileSync(session+'/settings.json'));
+    if(config.__reject){console.log(JSON.stringify({event:'error',error:'Insufficient ChArUco detections'}));process.exit(1)}
+    const camera={SerialNumber:config.serial_numbers[0],ID:0,Intrinsic:[100,0,80,0,100,60,0,0,1],distortion_model:config.distortion_model,Distortion:Array(({plumb_bob:5,rational_polynomial:8,equidistant:4})[config.distortion_model]).fill(0)};
+    writeFileSync(session+'/Calibration160x120.json',JSON.stringify({CAMERAS:[camera]}));
+    writeFileSync(session+'/intrinsic-report.json',JSON.stringify({distortion_model:config.distortion_model,
+      rms_reprojection_error_px:0.25,mean_reprojection_error_px:0.2,max_reprojection_error_px:0.4,points:30,
+      used_frames:3,total_frames:3,skipped_frames:0,image_errors:[1,2,3].map(frame=>({frame,file:'cam'+camera.SerialNumber+'-'+String(frame).padStart(4,'0')+'.png',status:'evaluated',points:10,
+        rms_reprojection_error_px:0.25,mean_reprojection_error_px:0.2,max_reprojection_error_px:0.4}))}));`);
+  let online = true;
+  let clock = 0;
+  const options = { config: configPath, dataRoot: root, python: process.execPath, captureExecutable: capture,
+    heatmapScript, singleCalibrator, publishCalibrationTf: false, publishCalibrationCameraInfo: false,
+    now: () => new Date(1795794000000 + clock++ * 1000),
+    cameraMetadata: async () => ({ cameras: [{ id: '101', online }, { id: '202', online: false }] }),
+    topicDiscovery: async () => [{ name: '/custom/rgb', types: ['sensor_msgs/msg/Image'] },
+      { name: '/imu', types: ['sensor_msgs/msg/Imu'] }] };
+  let workflows = createWorkflows(options);
+  const server = createHttpServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    if (!await workflows.handle(request, response, url.pathname, url)) { response.writeHead(404); response.end(); }
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  context.after(async () => { await workflows.close(); server.closeAllConnections(); await new Promise((done) => server.close(done)); });
+  const base = `http://127.0.0.1:${server.address().port}/local-api/`;
+  const single = 'single-camera-calibration/';
+  const get = async (path) => (await fetch(base + path)).json();
+  const post = (path, values = {}) => fetch(base + path, { method: 'POST', body: JSON.stringify(values) });
+  const run = (topic = '/grasshopper/camera_101/image_raw', delaySeconds = 0, distortionModel) => post(single + 'run', { topic, delaySeconds, distortionModel });
+  const until = async (condition) => {
+    const end = Date.now() + 5000;
+    while (true) {
+      const state = await get(single + 'status');
+      if (condition(state)) return state;
+      assert.ok(Date.now() < end, JSON.stringify(state)); await pause(20);
+    }
+  };
+  const finished = () => until((state) => !state.running);
+  for (const [topic, delay] of [[undefined, 0], ['/imu', 0], ['/absent/image', 0], ['/custom/rgb', -1], ['/custom/rgb', 301], ['/custom/rgb', 0.5]])
+    assert.equal((await post(single + 'run', { topic, delaySeconds: delay })).status, 400);
+  for (const distortionModel of ['unknown', '__proto__', null, 4])
+    assert.equal((await run('/custom/rgb', 0, distortionModel)).status, 400);
+  assert.equal((await run('/grasshopper/camera_202/image_raw')).status, 400);
+  assert.equal((await run()).status, 202, 'Only the selected camera must be online');
+  let state = await finished();
+  assert.equal(state.result.success, true, JSON.stringify(state));
+  assert.equal(state.stages.capture, 'success');
+  assert.equal(state.stages.calibrate, 'success');
+  const snapshot = JSON.parse(await readFile(join(state.sessionDirectory, 'settings.json')));
+  assert.deepEqual(snapshot.serial_numbers, ['101']);
+  assert.deepEqual(snapshot.image_topics, ['/grasshopper/camera_101/image_raw']);
+  assert.equal(snapshot.distortion_model, 'plumb_bob');
+  assert.equal(snapshot.calibration_capture_frames, 3);
+  assert.equal(snapshot.calibration_capture_interval_ms, 500);
+  assert.equal((await readdir(join(state.sessionDirectory, 'capture', 'images'))).length, 3);
+  const result = await get(single + 'latest-json');
+  assert.equal(result.CAMERAS.length, 1);
+  assert.equal(result.CAMERAS[0].SerialNumber, '101');
+  assert.ok(!('Extrinsic' in result.CAMERAS[0]));
+  assert.equal(result.image_width, 160);
+  assert.equal((await fetch(new URL(state.heatmaps.cameras[0].url, base))).status, 200);
+  const wrongSession = new URL(state.heatmaps.cameras[0].url, base);
+  wrongSession.searchParams.set('session', 'wrong');
+  assert.equal((await fetch(wrongSession)).status, 404);
+  assert.equal((await get('calibration/status')).result, null);
+  assert.equal((await fetch(base + 'calibration/latest-json')).status, 404);
+
+  // A nonconfigured discovered image topic is captured directly with a stable safe camera ID.
+  assert.equal((await run('/custom/rgb')).status, 202);
+  state = await finished();
+  assert.equal(state.result.success, true, JSON.stringify(state));
+  assert.match(state.heatmaps.cameras[0].serial, /^topic_[0-9a-f]{16}$/);
+  assert.deepEqual(JSON.parse(await readFile(join(state.sessionDirectory, 'settings.json'))).image_topics, ['/custom/rgb']);
+  for (const [model, count] of [['rational_polynomial', 8], ['equidistant', 4]]) {
+    assert.equal((await run('/custom/rgb', 0, model)).status, 202);
+    state = await finished();
+    assert.equal(state.result.success, true, JSON.stringify(state));
+    assert.equal(state.distortionModel, model);
+    assert.equal(state.result.report.distortion_model, model);
+    assert.equal(state.result.report.image_errors.length, 3);
+    const output = await get(single + 'latest-json');
+    assert.equal(output.CAMERAS[0].Distortion.length, count);
+    assert.equal(output.CAMERAS[0].distortion_model, model);
+    assert.equal(JSON.parse(await readFile(join(state.sessionDirectory, 'settings.json'))).distortion_model, model);
+  }
+  const successful = await get(single + 'latest-json');
+  const successfulHeatmap = state.heatmaps;
+
+  assert.equal((await run('/custom/rgb', 60)).status, 202);
+  state = await until((value) => value.sessionDirectory !== null);
+  assert.ok(state.captureStartsAt > state.serverTime);
+  assert.equal((await get('recorder/status')).calibrationRunning, true);
+  for (const path of ['calibration/run', 'recorder/start', 'recorder/frame', single + 'run'])
+    assert.equal((await post(path, { topic: '/custom/rgb', delaySeconds: 0 })).status, 400);
+  await post('calibration/cancel');
+  assert.equal((await get(single + 'status')).running, true, 'Other tab cannot cancel this run');
+  await post(single + 'cancel');
+  state = await finished();
+  assert.match(state.result.error, /cancelled/);
+  assert.equal((await readdir(state.sessionDirectory)).includes('capture'), false);
+  assert.deepEqual(await get(single + 'latest-json'), successful);
+
+  // Going offline during the countdown prevents capture for a configured camera.
+  assert.equal((await run('/grasshopper/camera_101/image_raw', 1)).status, 202);
+  online = false;
+  state = await finished();
+  assert.match(state.result.error, /offline ROS 2 image topic/);
+  assert.equal((await readdir(state.sessionDirectory)).includes('capture'), false);
+  online = true;
+
+  await writeFile(configPath, JSON.stringify({ ...config, __wait: true }));
+  assert.equal((await run('/custom/rgb')).status, 202);
+  await until((value) => value.captureProgress?.frames === 1);
+  await post(single + 'cancel');
+  assert.match((await finished()).result.error, /cancelled/);
+  await writeFile(configPath, JSON.stringify({ ...config, __reject: true }));
+  assert.equal((await run('/custom/rgb')).status, 202);
+  state = await finished();
+  assert.equal(state.stages.calibrate, 'error');
+  assert.match(state.result.error, /Insufficient ChArUco/);
+  assert.ok(state.logs.some((entry) => entry.stream === 'stderr' && /Insufficient ChArUco/.test(entry.message)));
+  assert.deepEqual(await get(single + 'latest-json'), successful);
+  await writeFile(configPath, JSON.stringify({ ...config, calibration_capture_frames: 4 }));
+  assert.equal((await run('/custom/rgb')).status, 202);
+  state = await finished();
+  assert.equal(state.stages.capture, 'error');
+  assert.match(state.result.error, /requested number/);
+  assert.deepEqual(await get(single + 'latest-json'), successful);
+  // Persistence retains the successful JSON and independent heatmaps across API restarts.
+  await workflows.close();
+  workflows = createWorkflows(options);
+  assert.deepEqual(await get(single + 'latest-json'), successful);
+  assert.equal((await get(single + 'status')).heatmaps.cameras[0].serial, successfulHeatmap.cameras[0].serial);
+  assert.equal((await get('calibration/status')).heatmaps, null);
+});
+
+test('live calibration previews select topics, reuse workers, isolate sessions and clean up', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'mccs-live-'));
+  context.after(() => rm(root, {recursive:true,force:true}));
+  const config = join(root, 'settings.json');
+  await writeFile(config, JSON.stringify({serial_numbers:['101','202']}));
+  const script = join(root,'live.mjs');
+  await writeFile(script, `import {readFileSync,writeFileSync,renameSync} from 'node:fs';
+    const config=JSON.parse(readFileSync(process.argv[2]));const dir=process.argv[3];
+    for(const serial of config.serial_numbers)writeFileSync(dir+'/cam'+serial+'.jpg','JPEG preview');
+    setInterval(()=>{let images=null;try{images=JSON.parse(readFileSync(dir+'/control.json')).images}catch{}
+      const cameras=config.serial_numbers.map((serial,i)=>({serial,topic:config.image_topics[i],online:true,receivedAt:123,
+        coverage:{frames:2,gridCounts:[[1,0],[0,2]],width:640,height:480}}));
+      writeFileSync(dir+'/summary.tmp.json',JSON.stringify({cameras,images}));renameSync(dir+'/summary.tmp.json',dir+'/summary.json');
+    },20);process.on('SIGTERM',()=>process.exit(0));`);
+  const multiGuide = join(root,'multi.gif'), singleGuide = join(root,'single.gif');
+  await writeFile(multiGuide,'multi guide'); await writeFile(singleGuide,'single guide');
+  const workflows = createWorkflows({config,dataRoot:root,python:process.execPath,liveScript:script,multiGuide,singleGuide,
+    publishCalibrationTf:false,publishCalibrationCameraInfo:false,
+    topicDiscovery:async()=>[{name:'/external/rgb',types:['sensor_msgs/msg/Image']}]});
+  const server=createHttpServer(async(req,res)=>{const url=new URL(req.url,'http://localhost');
+    if(!await workflows.handle(req,res,url.pathname,url))res.writeHead(404).end();});
+  await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  context.after(async()=>{await workflows.close();server.closeAllConnections();await new Promise(done=>server.close(done));});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  const get=async(path)=>(await fetch(base+path)).json();
+  const path='/local-api/calibration/live';
+  let first=await get(path);
+  const end=Date.now()+5000;
+  while(!first.cameras[0].imageUrl){assert.ok(Date.now()<end);await pause(30);first=await get(path);}
+  assert.equal(first.cameras.length,2);
+  assert.equal((await get(path)).worker,first.worker);
+  assert.equal((await fetch(base+first.cameras[0].imageUrl)).status,200);
+  assert.equal((await fetch(base+first.cameras[0].imageUrl.replace(first.worker,'wrong'))).status,404);
+  const single='/local-api/single-camera-calibration/live?topic=';
+  const selected=await get(single+encodeURIComponent('/external/rgb'));
+  assert.equal(selected.cameras.length,1);
+  assert.equal(selected.cameras[0].topic,'/external/rgb');
+  assert.notEqual(selected.worker,first.worker);
+  const changed=await get(single+encodeURIComponent('/grasshopper/camera_101/image_raw'));
+  assert.notEqual(changed.worker,selected.worker);
+  assert.equal(changed.cameras[0].serial,'101');
+  assert.equal((await fetch(base+single+encodeURIComponent('/imu'))).status,400);
+  const hand='/local-api/hand-eye-calibration/live?topic='+encodeURIComponent('/external/rgb');
+  const handView=await get(hand);
+  assert.equal(handView.cameras.length,1);
+  assert.equal(handView.cameras[0].topic,'/external/rgb');
+  assert.equal(handView.session,null);
+  assert.notEqual(handView.worker,selected.worker);
+  assert.notEqual(handView.worker,changed.worker);
+  const stereo='/local-api/stereo-camera-calibration/live?';
+  const stereoQuery=new URLSearchParams([['topic','/grasshopper/camera_101/image_raw'],['topic','/external/rgb']]);
+  const pair=await get(stereo+stereoQuery);
+  assert.deepEqual(pair.cameras.map(camera=>camera.topic),['/grasshopper/camera_101/image_raw','/external/rgb']);
+  assert.equal(pair.session,null);
+  assert.notEqual(pair.cameras[0].serial,pair.cameras[1].serial);
+  assert.equal((await get(stereo+stereoQuery)).worker,pair.worker);
+  const reversed=new URLSearchParams([['topic','/external/rgb'],['topic','/grasshopper/camera_101/image_raw']]);
+  const reversedPair=await get(stereo+reversed);
+  assert.notEqual(reversedPair.worker,pair.worker);
+  assert.deepEqual(reversedPair.cameras.map(camera=>camera.topic),['/external/rgb','/grasshopper/camera_101/image_raw']);
+  for(const topics of [[],['/external/rgb','/external/rgb'],['/external/rgb','/imu'],['/external/rgb','/extra','/third']]){
+    const query=new URLSearchParams(topics.map(topic=>['topic',topic]));
+    assert.equal((await fetch(base+stereo+query)).status,400);
+  }
+  assert.equal((await fetch(base+hand+'&topic='+encodeURIComponent('/grasshopper/camera_101/image_raw'))).status,400);
+  assert.equal((await fetch(base+'/local-api/hand-eye-calibration/run',{method:'POST'})).status,404);
+  assert.equal((await fetch(base+'/local-api/stereo-camera-calibration/run',{method:'POST'})).status,404);
+  assert.equal(await (await fetch(base+'/local-api/calibration/guide')).text(),'multi guide');
+  assert.equal(await (await fetch(base+'/local-api/single-camera-calibration/guide')).text(),'single guide');
+  await workflows.close();
+  assert.deepEqual(await readdir(join(root,'.session-settings')),[]);
+});
+
+test('quick validation retries an unpublished solved candidate after acquisition failure and restart', async (context) => {
+  const root=await mkdtemp(join(tmpdir(),'mccs-validation-retry-'));
+  context.after(()=>rm(root,{recursive:true,force:true}));
+  const configPath=join(root,'settings.json');
+  const config={serial_numbers:['101','202'],main_cam_serial:'101',pattern_size_first:11,pattern_size_second:7,
+    charuco_params_dict:0,charuco_params_marker_border_pixel:1,charuco_params_border_size:1,
+    charuco_params_square_size:80,charuco_params_marker_to_square_ratio:0.75};
+  await writeFile(configPath,JSON.stringify({...config,__reject:true}));
+  const session=join(root,'calibration','2026-12-03-10-00-00');await mkdir(session,{recursive:true});
+  const candidate=join(session,'Calibration160x120.json');
+  await writeFile(candidate,JSON.stringify({CAMERAS:config.serial_numbers.map(SerialNumber=>({SerialNumber,
+    Intrinsic:[100,0,80,0,100,60,0,0,1],Distortion:[0,0,0,0,0],Extrinsic:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}))}));
+  // Recover attempts written before candidate retry support existed.
+  await writeFile(join(session,'result.json'),JSON.stringify({success:false,calibration:candidate,error:'No synchronized ROS image set received'}));
+  const validator=join(root,'validator.mjs');
+  await writeFile(validator,`import{readFileSync,mkdirSync,writeFileSync}from'node:fs';
+    const config=JSON.parse(readFileSync(process.argv[2]));
+    if(config.__reject){console.log(JSON.stringify({event:'error',error:'No synchronized ROS image set received'}));process.exit(1)}
+    mkdirSync(process.argv[3]);writeFileSync(process.argv[3]+'/back_projeced3d.jpg','preview');
+    writeFileSync(process.argv[3]+'/validation.json',JSON.stringify({passed:true,points:10,mean_reprojection_error_px:0.2}));`);
+  let tick=0;
+  const options={config:configPath,dataRoot:root,python:process.execPath,validator,
+    publishCalibrationTf:false,publishCalibrationCameraInfo:false,
+    cameraMetadata:async()=>({cameras:[{id:'101',online:true},{id:'202',online:true}]}),
+    now:()=>new Date(1796317200000+tick++*1000)};
+  let workflows=createWorkflows(options);
+  const server=createHttpServer(async(req,res)=>{const url=new URL(req.url,'http://localhost');
+    if(!await workflows.handle(req,res,url.pathname,url))res.writeHead(404).end();});
+  await new Promise(done=>server.listen(0,'127.0.0.1',done));
+  context.after(async()=>{await workflows.close();server.closeAllConnections();await new Promise(done=>server.close(done));});
+  const base=`http://127.0.0.1:${server.address().port}/local-api/calibration/`;
+  const get=async(path)=>(await fetch(base+path)).json();
+  const done=async()=>{const deadline=Date.now()+5000;while(true){const state=await get('status');if(!state.running)return state;assert.ok(Date.now()<deadline);await pause(20);}};
+  let state=await get('status');
+  assert.equal(state.validationAvailable,true);
+  assert.equal(state.validationUsesCandidate,true);
+  assert.equal((await fetch(base+'latest-json',{method:'HEAD'})).status,404);
+  assert.equal((await fetch(base+'validate',{method:'POST'})).status,202);
+  state=await done();
+  assert.equal(state.result.success,false);
+  assert.equal(state.validationAvailable,true);
+  assert.equal((await fetch(base+'latest-json')).status,404,'An unsuccessful retry never publishes');
+  await workflows.close();workflows=createWorkflows(options);
+  assert.equal((await get('status')).validationAvailable,true);
+  await writeFile(configPath,JSON.stringify(config));
+  assert.equal((await fetch(base+'validate',{method:'POST'})).status,202);
+  state=await done();
+  assert.equal(state.result.success,true);
+  assert.equal(state.stages.capture,'pending');
+  assert.equal(state.stages.calibrate,'pending');
+  assert.equal(state.validationUsesCandidate,false);
+  assert.equal((await fetch(base+'latest-json')).status,200);
+  const index=JSON.parse(await readFile(join(root,'calibration/latest.json')));
+  assert.equal(index.calibration,candidate);
+  assert.equal(index.candidate,null);
+});

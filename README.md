@@ -48,13 +48,13 @@ application build commands at startup.
 * Record synchronized multi-views as PNGs.
 * Works with high resolution (5064x5064p @ 5cams) and high framerates (2096x1436p, 100fps @ 7cams)
 * Tested and reproduced in various configurations.
+* Single Camera calibration
 
 #### Coming soon
 
-* Color Calibration
-* Single intrinsic calibraion
 * Stereo Calibration
 * Hand-Eye Calibration
+* Color Calibration
 
 |  |  |
 |:---:|:---:|

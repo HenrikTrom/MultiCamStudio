@@ -18,6 +18,8 @@ export ROS_CALIBRATION_RECORDER_EXECUTABLE="$PWD/install/devel/lib/ros2_multicam
 export ROS_CALIBRATION_CHECK_SCRIPT="$PWD/install/devel/lib/ros2_multicam_interface/check_calibration.py"
 export ROS_CALIBRATION_TF_SCRIPT="$PWD/install/devel/lib/ros2_multicam_interface/publish_calibration_tf.py"
 export ROS_CALIBRATION_CAMERA_INFO_SCRIPT="$PWD/install/devel/lib/ros2_multicam_interface/publish_calibration_camera_info.py"
+export SINGLE_CAMERA_CALIBRATION_SCRIPT="$PWD/install/devel/lib/ros2_multicam_interface/single_camera_calibration.py"
+export CALIBRATION_LIVE_SCRIPT="$PWD/install/devel/lib/ros2_multicam_interface/calibration_live.py"
 export CALIBRATION_HEATMAP_SCRIPT="$PWD/install/devel/lib/ros2_multicam_interface/calibration_heatmaps.py"
 export MCCS_API_PORT="${MCCS_API_PORT:-5175}"
 if [[ "${PORT:-5173}" == "$MCCS_API_PORT" || "${STREAMER_PORT:-8080}" == "$MCCS_API_PORT" ]]; then

@@ -201,7 +201,7 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-offline-record-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1536, height: 1100 });
   await navigate('Multi Camera Calibration');
-  const offlineRun = page.getByRole('button', { name: 'Run calibration', exact: true });
+  const offlineRun = page.getByRole('button', { name: 'Record and Calibrate', exact: true });
   const offlineQuick = page.getByRole('button', { name: 'Quick validation', exact: true });
   for (const button of [toggle, offlineRun, offlineQuick]) {
     assert.ok(await button.isDisabled());
@@ -308,13 +308,13 @@ try {
 
   await page.setViewportSize({ width: 1536, height: 1100 });
   await navigate('Multi Camera Calibration');
-  const run = page.getByRole('button', { name: 'Run calibration', exact: true });
+  const run = page.getByRole('button', { name: 'Record and Calibrate', exact: true });
   const quick = page.getByRole('button', { name: 'Quick validation', exact: true });
   const delay = page.getByLabel('Capture delay (seconds)', { exact: true });
   const countdown = page.getByRole('timer');
   const cancel = page.getByRole('button', { name: 'Cancel calibration', exact: true });
   assert.equal(await delay.inputValue(), '10');
-  assert.equal(await countdown.count(), 0, 'Countdown is absent before Run calibration');
+  assert.equal(await countdown.count(), 0, 'Countdown is absent before Record and Calibrate');
   await run.click();
   await countdown.waitFor({ state: 'visible' });
   assert.deepEqual(calibrationCalls.at(-1), { action: 'run', values: { delaySeconds: 10 } });
@@ -522,11 +522,11 @@ try {
   assert.equal(await page.locator('textarea').count(), 0);
   await page.evaluate(() => { document.execCommand = window.__originalExecCommand; });
 
-  for (const name of ['Eye-Hand Calibration', 'Single Camera Calibration', 'Stereo Camera Calibration', 'Color Calibration']) {
+  for (const name of ['Hand-Eye Calibration', 'Robot-Camera Calibration', 'Stereo Camera Calibration', 'Color Calibration']) {
     await page.getByRole('button', { name, exact: true }).click();
     await page.getByRole('heading', { name, exact: true }).waitFor();
     await page.getByRole('status').filter({ hasText: 'Under construction' }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Run calibration', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Record and Calibrate', exact: true }).count(), 0);
   }
   await navigate('Multi Camera Calibration');
 
@@ -734,7 +734,7 @@ try {
       const buttons = [...document.querySelectorAll('.calibration-start-button')];
       return buttons.length === 2 && buttons.every((button) => !button.disabled);
     });
-    for (const action of ['Run calibration', 'Quick validation']) {
+    for (const action of ['Record and Calibrate', 'Quick validation']) {
       const button = page.getByRole('button', { name: action, exact: true });
       assert.ok(await button.isEnabled());
       assert.deepEqual(await visualStyle(button), style);

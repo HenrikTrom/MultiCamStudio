@@ -129,7 +129,7 @@ try {
     await page.getByRole('button', { name, exact: true }).evaluate((button) => { button.disabled = false; button.click(); button.disabled = true; });
   }
   await navigate('Multi Camera Calibration');
-  for (const name of ['Run calibration', 'Quick validation']) {
+  for (const name of ['Record and Calibrate', 'Quick validation']) {
     assert.ok(await page.getByRole('button', { name, exact: true }).isDisabled());
     await page.getByRole('button', { name, exact: true }).evaluate((button) => { button.disabled = false; button.click(); button.disabled = true; });
   }

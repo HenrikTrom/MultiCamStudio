@@ -227,6 +227,8 @@ export const makeLog = (
 ): LogEntry => ({ id, message, level, time: now(), timestamp: Date.now() });
 
 export type CalibrationStatus = {
+  validationAvailable?: boolean;
+  validationUsesCandidate?: boolean;
   running: boolean;
   captureStartsAt: number | null;
   serverTime: number;
@@ -254,5 +256,38 @@ export async function calibrationCommand(action: "run" | "validate" | "cancel", 
     body: action === "run" ? JSON.stringify({ delaySeconds }) : undefined });
   const value = await response.json();
   if (!response.ok) throw new Error(value.error ?? "Calibration command failed");
+  return value;
+}
+
+export const singleCalibrationJsonUrl = "/local-api/single-camera-calibration/latest-json";
+export const singleCalibrationModels = [
+  { id: "plumb_bob", label: "Brown–Conrady · 5 coefficients" },
+  { id: "rational_polynomial", label: "Rational polynomial · 8 coefficients" },
+  { id: "equidistant", label: "Fisheye / equidistant · 4 coefficients" },
+] as const;
+export type DistortionModel = typeof singleCalibrationModels[number]["id"];
+export type IntrinsicReport = {
+  distortion_model?: DistortionModel;
+  rms_reprojection_error_px?: number;
+  mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number;
+  used_frames?: number; total_frames?: number; skipped_frames?: number;
+  image_errors?: Array<{ frame: number; file: string; points: number; status: "evaluated" | "skipped";
+    reason?: string; rms_reprojection_error_px?: number; mean_reprojection_error_px?: number;
+    max_reprojection_error_px?: number }>;
+};
+export type SingleCalibrationStatus = Omit<CalibrationStatus, "result"> & {
+  topic: string | null; distortionModel?: DistortionModel;
+  result: (Omit<NonNullable<CalibrationStatus["result"]>, "report"> & { report?: IntrinsicReport }) | null;
+};
+export async function getSingleCalibrationStatus(after = 0): Promise<SingleCalibrationStatus> {
+  const response = await apiFetch(`/local-api/single-camera-calibration/status?after=${after}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Single-camera calibration service unavailable");
+  return response.json();
+}
+export async function singleCalibrationCommand(action: "run" | "cancel", topic?: string, delaySeconds?: number, distortionModel: DistortionModel = "plumb_bob") {
+  const response = await apiFetch(`/local-api/single-camera-calibration/${action}`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic, delaySeconds, distortionModel }) });
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.error ?? "Single-camera calibration command failed");
   return value;
 }

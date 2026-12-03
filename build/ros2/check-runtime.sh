@@ -20,6 +20,9 @@ python3 /opt/mccs/ros2/lib/ros2_multicam_interface/camera_control.py --help >/de
 python3 /opt/mccs/ros2/lib/ros2_multicam_interface/publish_calibration_tf.py --help >/dev/null
 python3 /opt/mccs/ros2/lib/ros2_multicam_interface/publish_calibration_camera_info.py --help >/dev/null
 /opt/mccs/python/bin/python3 /opt/mccs/ros2/lib/ros2_multicam_interface/calibration_heatmaps.py --help >/dev/null
+/opt/mccs/python/bin/python3 /opt/mccs/ros2/lib/ros2_multicam_interface/single_camera_calibration.py --help >/dev/null
+/opt/mccs/python/bin/python3 /opt/mccs/ros2/lib/ros2_multicam_interface/calibration_live.py --help >/dev/null
+node --check /opt/mccs/web/server/calibration-live.mjs
 ros2 bag record --help >/dev/null
 test ! -e /opt/mccs/ros2/lib/ros2_multicam_interface/recording_tab_ros2_image_recorder
 for program in /opt/mccs/ros2/lib/ros2_multicam_interface/*recorder /opt/mccs/calibration/bin/Multi_Camera_Calibration; do

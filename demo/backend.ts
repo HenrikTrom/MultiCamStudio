@@ -7,6 +7,7 @@ const asset = (path: string) => `${import.meta.env.BASE_URL}${path}`;
 export const demoAssetUrl = (path: string) => ({
   "/local-api/calibration/result": asset(config.boardImage),
   "/local-api/calibration/guide": guideUrl,
+  "/local-api/single-camera-calibration/guide": guideUrl,
   "/local-api/calibration/latest-json": asset(config.calibration),
 }[path] ?? path);
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
@@ -88,6 +89,18 @@ export const demoFetch: typeof fetch = async (input, init) => {
       recording: false, ready: true, session: null, startedAt: null, error: "", calibrationRunning: false,
       frameCapturing: false, frameSession: null, frameError: "", progress: null, logs,
     });
+    case "/local-api/calibration/live":
+    case "/local-api/hand-eye-calibration/live":
+    case "/local-api/stereo-camera-calibration/live":
+    case "/local-api/single-camera-calibration/live": return json({ session: null, cameras: config.cameras
+      .filter((camera) => path === '/local-api/calibration/live' || url.searchParams.getAll('topic').includes(topic(camera.serial)))
+      .map((camera) => ({ serial: camera.serial, topic: topic(camera.serial), online: running, videoUrl: asset(camera.video), coverage: null })) });
+    case "/local-api/single-camera-calibration/status": return json({
+      running: false, captureStartsAt: null, serverTime: Date.now(), topic: null, heatmaps: null,
+      stages: { capture: "pending", calibrate: "pending", validate: "pending" }, sessionDirectory: null,
+      result: null, logs,
+    });
+    case "/local-api/single-camera-calibration/latest-json": return json({ error: "No single-camera calibration in the demo." }, 404);
     case "/local-api/calibration/status": return json({
       running: false, captureStartsAt: null, serverTime: Date.now(),
       heatmaps: await heatmaps(),

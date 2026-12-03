@@ -3,12 +3,14 @@ import { useEffect, useId, useState } from "react";
 import { Aperture, BookOpen, Camera, CircleDot, Hand, Moon, Palette, Radio, Settings, Sun, type LucideProps } from "lucide-react";
 import RecordPage from "./components/RecordPage";
 import CalibrationPage from "./components/CalibrationPage";
+import CalibrationPreviewPage from "./components/CalibrationPreviewPage";
+import SingleCalibrationPage from "./components/SingleCalibrationPage";
 import { getRecorderStatus } from "./api/backend";
 import CameraPage from "./components/CameraPage";
 import SettingsModal from "./components/SettingsModal";
 import { CameraServiceProvider } from "./components/CameraService";
 
-type Tab = "camera" | "calibration" | "eye-hand-calibration" | "single-camera-calibration" | "stereo-camera-calibration" | "color-calibration" | "record";
+type Tab = "camera" | "calibration" | "hand-eye-calibration" | "single-camera-calibration" | "stereo-camera-calibration" | "color-calibration" | "robot-camera-calibration" | "record";
 
 function StereoCameraIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "size" | "strokeWidth">) {
   const maskId = useId();
@@ -22,12 +24,21 @@ function StereoCameraIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "s
   </svg>;
 }
 
+function RobotCameraIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "size" | "strokeWidth">) {
+  return <svg width={size} height={size} viewBox="0 0 40 32" fill="none" stroke="currentColor" strokeWidth={strokeWidth} aria-hidden="true">
+    <Camera x={0} y={0} size={19} /><Camera x={4} y={6} size={19} />
+    <path d="M25 29h14M28 29v-5l-4-7 7-9M34 10l3 5-3 3M32 9l3-4 4 2" />
+    <circle cx="25" cy="17" r="3" /><circle cx="32" cy="8" r="3" />
+  </svg>;
+}
+
 const tabs = [
   { id: "camera" as const, label: "Streamer", icon: Radio },
   { id: "calibration" as const, label: "Multi Camera Calibration", icon: Aperture },
-  { id: "eye-hand-calibration" as const, label: "Eye-Hand Calibration", icon: Hand },
+  { id: "hand-eye-calibration" as const, label: "Hand-Eye Calibration", icon: Hand },
   { id: "single-camera-calibration" as const, label: "Single Camera Calibration", icon: Camera },
   { id: "stereo-camera-calibration" as const, label: "Stereo Camera Calibration", icon: StereoCameraIcon },
+  { id: "robot-camera-calibration" as const, label: "Robot-Camera Calibration", icon: RobotCameraIcon },
   { id: "color-calibration" as const, label: "Color Calibration", icon: Palette },
   { id: "record" as const, label: "Record", icon: CircleDot },
 ];
@@ -38,7 +49,8 @@ export default function App() {
 
 function Workspace() {
   const [activeTab, setActiveTab] = useState<Tab>(() => {
-    const tab = new URLSearchParams(window.location.search).get("tab");
+    let tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab === "eye-hand-calibration") tab = "hand-eye-calibration";
     return tabs.find((entry) => entry.id === tab)?.id ?? "camera";
   });
   const [recording, setRecording] = useState(false);
@@ -119,7 +131,9 @@ function Workspace() {
         {activeTab === "camera" && <CameraPage />}
         {activeTab === "record" && <RecordPage recording={recording} onRecordingChange={setRecording} />}
         {activeTab === "calibration" && <CalibrationPage />}
-        {["eye-hand-calibration", "single-camera-calibration", "stereo-camera-calibration", "color-calibration"].includes(activeTab) &&
+        {activeTab === "single-camera-calibration" && <SingleCalibrationPage />}
+        {(activeTab === "hand-eye-calibration" || activeTab === "stereo-camera-calibration") && <CalibrationPreviewPage key={activeTab} mode={activeTab} />}
+        {["robot-camera-calibration", "color-calibration"].includes(activeTab) &&
           <div className="page"><header className="page-header"><h1>{tabs.find((tab) => tab.id === activeTab)?.label}</h1></header>
             <section className="surface settings-card"><p role="status">Under construction</p></section></div>}
       </main>

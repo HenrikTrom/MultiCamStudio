@@ -264,7 +264,7 @@ def main():
     if not all(math.isfinite(value) and value > 0 for value in (args.timeout, args.max_error_px)) or not 0 <= args.sync_tolerance_ms <= 100:
         raise ValueError("Invalid validation timeout, tolerance or error threshold")
     settings = json.loads(Path(args.calib_settings_file).read_text())
-    images, stamps = capture_synchronized(settings, args.timeout, args.sync_tolerance_ms)
+    images, stamps = capture_synchronized(settings, args.timeout, args.sync_tolerance_ms, Path(args.data_dir) / 'capture')
     height, width = next(iter(images.values())).shape[:2]
     calibration = args.calibration_file
     if not calibration:

@@ -63,7 +63,7 @@ try {
   await page.screenshot({ path: '/artifacts/mccs-ros2-record.png', fullPage: true });
   await page.getByRole('button', { name: 'Multi Camera Calibration', exact: true }).click();
   await page.getByRole('heading', { name: 'Multi Camera Calibration', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Run calibration', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Record and Calibrate', exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelector('.calibration-guide-gif')?.naturalWidth > 0);
   const available = (await page.request.head('/local-api/calibration/latest-json')).ok();
   if (available) {

@@ -1,9 +1,12 @@
 import { apiFetch, assetUrl, demoMode, demoReadOnlyReason } from "../api/runtime";
 import { useEffect, useRef, useState } from "react";
-import { Box, Check, ChevronRight, CircleX, Copy, Film, Image, LoaderCircle, Play } from "lucide-react";
-import { calibrationCommand, getCalibrationStatus, calibrationGuideUrl, calibrationResultUrl,
+import { Box, Check, ChevronRight, CircleX, Copy, Image, LoaderCircle, Play } from "lucide-react";
+import { calibrationCommand, getCalibrationStatus, calibrationResultUrl,
   latestCalibrationJsonUrl, makeLog, type CalibrationStatus, type CalibrationStage, type LogEntry } from "../api/backend";
+import CalibrationMonitor from "./CalibrationMonitor";
+import CalibrationCaptureProgress from "./CalibrationCaptureProgress";
 import LogPanel from "./LogPanel";
+import CalibrationHeatmaps from "./CalibrationHeatmaps";
 import Calibration3DDialog from "./Calibration3DDialog";
 import { CameraControls, useCameraService } from "./CameraService";
 import ActionError from "./ActionError";
@@ -11,7 +14,7 @@ import { copyText } from "../clipboard";
 import ValidationImageDialog from "./ValidationImageDialog";
 
 const stages: Array<{ id: CalibrationStage; label: string }> = [
-  { id: "capture", label: "Capture" }, { id: "calibrate", label: "Calibrate" }, { id: "validate", label: "Validate" },
+  { id: "capture", label: "Record" }, { id: "calibrate", label: "Calibrate" }, { id: "validate", label: "Validate" },
 ];
 const delayStorageKey = "multicamstudio-calibration-delay";
 const validDelay = (value: number) => Number.isInteger(value) && value >= 0 && value <= 300;
@@ -29,12 +32,10 @@ export default function CalibrationPage() {
   const [connectionError, setConnectionError] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [latestAvailable, setLatestAvailable] = useState(false);
-  const [guideExpanded, setGuideExpanded] = useState(false);
   const [previewMissing, setPreviewMissing] = useState(false);
   const [expandedPreview, setExpandedPreview] = useState<{
     views: Array<{ src: string; title: string }>; initialIndex: number;
   } | null>(null);
-  const [expandedHeatmap, setExpandedHeatmap] = useState<string | null>(null);
   const [show3D, setShow3D] = useState(false);
   const [copied, setCopied] = useState(false);
   const [captureDelay, setCaptureDelay] = useState(() => {
@@ -47,13 +48,6 @@ export default function CalibrationPage() {
   const [countdown, setCountdown] = useState<number | null>(null);
   const countdownDeadline = useRef<number | null>(null);
   const after = useRef(0);
-  const heatmap = status?.heatmaps?.cameras.find((camera) => camera.serial === expandedHeatmap);
-  useEffect(() => {
-    if (!expandedHeatmap) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setExpandedHeatmap(null); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [expandedHeatmap]);
   const applyStatus = (value: CalibrationStatus) => {
     setStatus(value);
     const remaining = value.running && value.captureStartsAt != null
@@ -134,25 +128,19 @@ export default function CalibrationPage() {
         return <div className="step" key={stage.id}><span className={`step-number ${state}`}>
           {state === "running" ? <LoaderCircle className="stage-spinner" size={15} /> : state === "success" ? <Check size={15} /> : state === "error" ? <CircleX size={15} /> : `0${index + 1}`}
         </span><div><strong>{stage.label}</strong><small>{state}</small></div>
-          {index === 0 && showCountdown && <span className="calibration-countdown" role="timer"
-            aria-label={`Capture starts in ${countdown} seconds`} title={`Capture starts in ${countdown} seconds`}>
-            {countdown}
-          </span>}
+          {index === 0 && <CalibrationCaptureProgress status={status} countdown={countdown} />}
           {index < 2 && <ChevronRight size={17} />}</div>;
       })}
       <div className="quick-validation-action"><button className="primary-button capture-button calibration-start-button"
-        disabled={Boolean(running) || !latestAvailable || Boolean(validationError)}
+        disabled={Boolean(running) || !(status?.validationAvailable ?? latestAvailable) || Boolean(validationError)}
         aria-describedby={validationError ? "validation-topic-error" : undefined} title={validationError || undefined}
         onClick={() => void command("validate")}><Check size={18} />Quick validation</button>
-        <small>Check the latest calibration using a new synchronized image set.</small>
+        <small>{status?.validationUsesCandidate ? "Retry the last solved calibration using a new synchronized image set." : "Check the latest calibration using a new synchronized image set."}</small>
         <ActionError id="validation-topic-error" message={validationError} subtle={demoMode} /></div>
     </section>
     <div className="two-column-layout">
       <section className="surface settings-card">
-        <div className="section-title"><div className="title-icon"><Film size={19} /></div><div><h2>Calibration guide</h2><p>Move the board through different positions and angles, visible in every camera.</p></div></div>
-        <button className={`gif-placeholder expandable${guideExpanded ? " fullscreen" : ""}`} onClick={() => setGuideExpanded(!guideExpanded)}>
-          <img className="calibration-guide-gif" src={assetUrl(calibrationGuideUrl)} alt="Move the calibration board through the camera views" />
-        </button>
+        <CalibrationMonitor session={status?.sessionDirectory} captureProgress={<CalibrationCaptureProgress status={status} countdown={countdown} />} />
         <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, synchronized image sets are saved at least 0.5 seconds apart. Keep the board visible for live validation after capture.</p>
         {status?.captureProgress && status.running && <p className="recorder-note">Captured {status.captureProgress.frames} / {status.captureProgress.target_frames} synchronized image sets.</p>}
         <div className="form-stack calibration-delay">
@@ -166,7 +154,7 @@ export default function CalibrationPage() {
         </div>
         <button className="primary-button capture-button full calibration-start-button" disabled={Boolean(running) || !status || !validDelay(captureDelay) || Boolean(runError)}
           aria-describedby={runError ? "calibration-topic-error" : undefined} title={runError || undefined}
-          onClick={() => void command("run")}><Play size={18} />{showCountdown ? "Preparing capture…" : running ? "Calibration running…" : "Run calibration"}</button>
+          onClick={() => void command("run")}><Play size={18} />{showCountdown ? "Preparing capture…" : running ? "Calibration running…" : "Record and Calibrate"}</button>
         <ActionError id="calibration-topic-error" message={runError} subtle={demoMode} />
         {status?.running && <button className="secondary-button full" disabled={busy} onClick={() => void command("cancel")}>Cancel calibration</button>}
         {status?.sessionDirectory && <p className="recorder-note">Session: <code>{status.sessionDirectory}</code></p>}
@@ -207,28 +195,11 @@ export default function CalibrationPage() {
         </div>
       </section>
     </div>
-    {Boolean(status?.heatmaps?.cameras.length) && <section className="surface calibration-heatmaps" aria-label="Corner coverage heatmaps">
-      <div className="section-title"><div className="title-icon"><Image size={19} /></div><div>
-        <h2>Corner coverage</h2><p>Brighter cells contain corners in more recorded frames. Move the board toward the image borders to fill dark areas.</p>
-      </div></div>
-      <p className="recorder-note">Recorded session: {status?.heatmaps?.session} · Inner: central image area. Outer: the 10% border band. Click a heatmap to enlarge.</p>
-      <div className="calibration-heatmap-grid">{status?.heatmaps?.cameras.map((camera) => <button key={camera.serial}
-        className="calibration-heatmap expandable" aria-label={`Enlarge corner coverage for camera ${camera.serial}`}
-        onClick={() => setExpandedHeatmap(camera.serial)}>
-        <img src={assetUrl(camera.url)} alt={`Corner coverage heatmap for camera ${camera.serial}`} />
-        <strong>Camera {camera.serial}</strong>
-        <span>{camera.detectedFrames}/{camera.totalFrames} frames with corners</span>
-        <span>{camera.coveragePercent.toFixed(1)}% grid · {camera.borderCoveragePercent.toFixed(1)}% border</span>
-      </button>)}</div>
-    </section>}
+    <CalibrationHeatmaps heatmaps={status?.heatmaps} />
     <LogPanel title="Calibration output" logs={logs} onClear={() => setLogs([])} />
     {expandedPreview && <ValidationImageDialog views={expandedPreview.views} initialIndex={expandedPreview.initialIndex}
       legend={previewColors.length > 0 ? <ReprojectionLegend colors={previewColors} /> : undefined}
       onClose={() => setExpandedPreview(null)} />}
-    {heatmap && <button className="validation-preview expandable fullscreen heatmap-expanded"
-      aria-label={`Close corner coverage for camera ${heatmap.serial}`} onClick={() => setExpandedHeatmap(null)}>
-      <img className="calibration-result" src={assetUrl(heatmap.url)} alt={`Enlarged corner coverage heatmap for camera ${heatmap.serial}`} />
-    </button>}
     {show3D && <Calibration3DDialog onClose={() => setShow3D(false)} />}
   </div>;
 }

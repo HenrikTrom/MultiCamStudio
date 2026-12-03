@@ -787,3 +787,32 @@ The XML is an isolated test profile, with room for a 77 MB RGB message and its
 publisher, preview and recorder participants. It is not automatically applied to
 production publishers. Set `TEST_UNAVAILABLE_NVENC=1` in a container without GPU
 devices to also verify encoder-allocation failures remain retryable.
+
+### Single-camera calibration regression
+
+The single-camera tab shares the PNG capture engine and board settings. Its
+solver and heatmaps use the existing OpenCV Python runtime. Development runs
+can override the solver with `SINGLE_CAMERA_CALIBRATION_SCRIPT`.
+
+Offline solver checks and ROS pipeline checks (using synthetic images):
+
+```sh
+/opt/mccs/python/bin/python3 src/ros2_multicam_interface/test/test_single_camera_calibration.py
+/opt/mccs/python/bin/python3 src/ros2_multicam_interface/test/test_single_camera_pipeline.py
+```
+
+The ROS check requires Node and a built `calibration_tab_ros2_image_recorder`.
+Set `ROS_CALIBRATION_RECORDER_EXECUTABLE` when testing a development build. It
+verifies selection of a discovered image topic, original PNG pixels, capture
+spacing, intrinsic-only JSON, and a one-camera coverage heatmap.
+`tests/workflows.test.mjs` in the frontend covers API lifecycle, cancellation,
+exclusion of overlapping recordings, and preservation of successful results.
+`tests/browser-single-calibration.mjs` runs in the Playwright image with `DIST`
+pointing to the production GUI build and `/artifacts` writable for screenshots.
+
+The shared calibration monitor uses `calibration_live.py` for low-resolution
+JPEG previews and background analysis of recorded PNGs. `CALIBRATION_LIVE_SCRIPT`
+overrides its installed path in development. Preview workers stop after their UI
+lease expires and remove their temporary files. Run
+`src/ros2_multicam_interface/test/test_calibration_live.py` for incremental-coverage/reset checks; the single
+camera pipeline regression also verifies live previews and coverage during capture.

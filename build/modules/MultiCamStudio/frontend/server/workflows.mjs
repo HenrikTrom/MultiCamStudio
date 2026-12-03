@@ -1,14 +1,16 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createCalibrationLive } from './calibration-live.mjs';
 import { timestampName } from './timestamps.mjs';
 import { createCalibrationTf } from './calibration-tf.mjs';
 import { createCalibrationCameraInfo } from './calibration-camera-info.mjs';
 import { createReadStream } from 'node:fs';
 import { access, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve, sep, join, basename } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
+const distortionModels = new Map([['plumb_bob', 5], ['rational_polynomial', 8], ['equidistant', 4]]);
 const binaryRoot = '/opt/mccs/ros2/lib/ros2_multicam_interface';
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 const execute = promisify(execFile);
@@ -59,7 +61,7 @@ async function pngFile(path) {
       throw new Error('Invalid calibration PNG: ' + basename(path));
   } finally { await file.close(); }
 }
-function settingsValid(config, calibration = false) {
+function settingsValid(config, calibration = false, single = false) {
   const ids = config.serial_numbers;
   if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
       ids.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_]+$/.test(id))) {
@@ -72,7 +74,7 @@ function settingsValid(config, calibration = false) {
   if (config.calibration_capture_interval_ms !== undefined && (!Number.isFinite(config.calibration_capture_interval_ms) ||
       config.calibration_capture_interval_ms < 1 || config.calibration_capture_interval_ms > 60000))
     throw new Error('Invalid calibration setting: calibration_capture_interval_ms (expected 1 to 60000 ms; minimum effective interval is 500 ms)');
-  if (ids.length < 2 || ids.some((id) => !/^\d+$/.test(id)) || !ids.includes(config.main_cam_serial)) {
+  if (!single && (ids.length < 2 || ids.some((id) => !/^\d+$/.test(id)) || !ids.includes(config.main_cam_serial))) {
     throw new Error('Calibration requires at least two numeric camera IDs and a configured main_cam_serial');
   }
   for (const key of ['pattern_size_first', 'pattern_size_second', 'charuco_params_dict',
@@ -95,6 +97,7 @@ export function createWorkflows(options) {
   const calibratorExecutable = options.calibratorExecutable ?? '/opt/mccs/calibration/bin/Multi_Camera_Calibration';
   const python = options.python ?? process.env.MCCS_PYTHON_EXECUTABLE ?? '/opt/mccs/python/bin/python3';
   const validator = options.validator ?? process.env.ROS_CALIBRATION_CHECK_SCRIPT ?? `${binaryRoot}/check_calibration.py`;
+  const singleCalibrator = options.singleCalibrator ?? process.env.SINGLE_CAMERA_CALIBRATION_SCRIPT ?? `${binaryRoot}/single_camera_calibration.py`;
   const heatmapScript = options.heatmapScript ?? process.env.CALIBRATION_HEATMAP_SCRIPT ?? `${binaryRoot}/calibration_heatmaps.py`;
   let active = null;
   let closing = false;
@@ -122,12 +125,17 @@ export function createWorkflows(options) {
   let endCaptureDelay = null;
   let cancelled = false;
   let latestCalibration = null;
+  let pendingCalibration = null;
+  let latestSingleCalibration = null;
+  let pipelineMode = null;
   let calibrationPublishingAllowed = true;
   let previewPath = null;
-  let heatmapsDirectory = null;
-  let heatmaps = null;
+  const multiCoverage = { directory: null, report: null };
+  const singleCoverage = { directory: null, report: null };
   let calibration = { running: false, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
     captureStartsAt: null, sessionDirectory: null, result: null, logs: [] };
+  let singleCalibration = { running: false, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
+    captureStartsAt: null, sessionDirectory: null, result: null, topic: null, logs: [] };
   const append = (target, stream, message) => {
     target.push({ id: nextLog++, stream, message });
     if (target.length > 2000) target.splice(0, target.length - 2000);
@@ -165,6 +173,7 @@ export function createWorkflows(options) {
     return target;
   };
   const pointer = join(dataRoot, 'calibration', 'latest.json');
+  const singlePointer = join(dataRoot, 'single-camera-calibration', 'latest.json');
   async function heatmapFile(directory, serial, declared) {
     const svg = `cam${serial}.svg`, png = `cam${serial}.png`;
     if (declared !== undefined && ![svg, png].includes(declared)) throw new Error('Invalid heatmap filename');
@@ -174,7 +183,7 @@ export function createWorkflows(options) {
     if (await exists(join(directory, png))) return png;
     return null;
   }
-  async function loadHeatmaps(directory) {
+  async function loadHeatmaps(directory, coverage = multiCoverage) {
     directory = within(directory);
     const summary = JSON.parse(await readFile(join(directory, 'summary.json'), 'utf8'));
     if (!Array.isArray(summary.cameras) || !summary.cameras.length) throw new Error('Heatmap summary has no cameras');
@@ -194,22 +203,51 @@ export function createWorkflows(options) {
       cameras.push({ serial: camera.serial, file, totalFrames: camera.total_frames,
         detectedFrames: camera.detected_frames, corners: camera.corner_observations,
         coveragePercent: camera.grid_coverage_pct, borderCoveragePercent: camera.border_coverage_pct,
-        url: `/local-api/calibration/heatmaps/${camera.serial}?session=${encodeURIComponent(session)}&v=${version}` });
+        url: `/local-api/${coverage === singleCoverage ? 'single-camera-calibration' : 'calibration'}/heatmaps/${camera.serial}?session=${encodeURIComponent(session)}&v=${version}` });
     }
-    heatmapsDirectory = directory;
-    heatmaps = { session, cameras };
+    coverage.directory = directory;
+    coverage.report = { session, cameras };
   }
   const initialized = (async () => {
     try {
       const saved = JSON.parse(await readFile(pointer, 'utf8'));
       calibrationPublishingAllowed = saved.publishers_allowed !== false && saved.tf_allowed !== false;
       if (saved.calibration && within(saved.calibration) && await exists(saved.calibration)) latestCalibration = saved.calibration;
+      if (saved.candidate && within(saved.candidate) && await exists(saved.candidate)) pendingCalibration = saved.candidate;
       if (saved.preview && within(saved.preview) && await exists(saved.preview)) previewPath = saved.preview;
       calibration.result = saved.result ?? null;
       if (saved.heatmaps) await loadHeatmaps(saved.heatmaps);
     } catch { /* A new workspace has no published calibration yet. */ }
+    try {
+      const saved = JSON.parse(await readFile(singlePointer, 'utf8'));
+      if (saved.calibration && within(saved.calibration) && await exists(saved.calibration)) latestSingleCalibration = saved.calibration;
+      singleCalibration.result = saved.result ?? null;
+      singleCalibration.topic = saved.topic ?? null;
+      singleCalibration.distortionModel = saved.distortionModel ?? 'plumb_bob';
+      singleCalibration.sessionDirectory = saved.sessionDirectory ?? null;
+      if (saved.heatmaps) await loadHeatmaps(saved.heatmaps, singleCoverage);
+    } catch { /* No single-camera calibration has been saved yet. */ }
+    // Older failed solves predate the candidate index. Recover a complete solve
+    // for validation retries without exposing it through the published JSON API.
+    if (!pendingCalibration) {
+      const root = join(dataRoot, 'calibration');
+      const sessions = (await readdir(root, { withFileTypes: true }).catch(() => []))
+        .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}/.test(entry.name)).map((entry) => entry.name).sort().reverse();
+      for (const session of sessions) {
+        try {
+          const result = JSON.parse(await readFile(join(root, session, 'result.json'), 'utf8'));
+          if (result.success || !result.calibration) continue;
+          const path = within(result.calibration);
+          const value = JSON.parse(await readFile(path, 'utf8'));
+          if (!Array.isArray(value.CAMERAS) || value.CAMERAS.length < 2 || value.CAMERAS.some((camera) =>
+            typeof camera.SerialNumber !== 'string' || camera.Intrinsic?.length !== 9 || camera.Extrinsic?.length !== 16 ||
+            !Array.isArray(camera.Distortion) || [...camera.Intrinsic, ...camera.Extrinsic, ...camera.Distortion].some((n) => !Number.isFinite(n)))) continue;
+          pendingCalibration = path; break;
+        } catch { /* Skip attempts without a complete calibration candidate. */ }
+      }
+    }
     // Also discover heatmaps generated offline for an existing recording.
-    if (!heatmaps) {
+    if (!multiCoverage.report) {
       const root = join(dataRoot, 'calibration');
       const sessions = (await readdir(root, { withFileTypes: true }).catch(() => []))
         .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}/.test(entry.name))
@@ -240,6 +278,9 @@ export function createWorkflows(options) {
       if (files.length) { latestCalibration = join(directory, files.sort()[0]); return latestCalibration; }
     }
     return null;
+  }
+  async function validationInput() {
+    return await latest() ?? (pendingCalibration && await exists(pendingCalibration) ? pendingCalibration : null);
   }
   const publishersInitialized = initialized.then(async () => {
     if (!closing && calibrationPublishingAllowed) await updatePublishers(await latest());
@@ -283,7 +324,7 @@ export function createWorkflows(options) {
   }
   const recordState = (after = 0) => ({ recording: Boolean(recorder || recorderStarting || stoppingRecorder),
     ready: recorderReady, startedAt: recorderStartedAt, session: recorderSession, error: recorderError,
-    progress: recorderProgress, calibrationRunning: calibration.running,
+    progress: recorderProgress, calibrationRunning: calibration.running || singleCalibration.running,
     frameCapturing: Boolean(frameProcess || frameStarting), frameSession, frameError,
     logs: recorderLogs.filter((entry) => entry.id > after) });
 
@@ -382,8 +423,38 @@ export function createWorkflows(options) {
     } catch (error) { frameError = error.message; throw error; }
     finally { frameProcess = null; frameStarting = false; if (snapshot) await unlink(snapshot).catch(() => {}); }
   }
+  const previewLogs = { 'hand-eye-calibration': [], 'stereo-camera-calibration': [] };
+  const live = createCalibrationLive({
+    root: () => writableDirectory(join(dataRoot, '.session-settings')),
+    python, script: options.liveScript ?? process.env.CALIBRATION_LIVE_SCRIPT ?? `${binaryRoot}/calibration_live.py`,
+    launch, terminate, serveFile,
+    log: (mode) => mode === 'calibration' ? calibration.logs : mode === 'single-camera-calibration' ? singleCalibration.logs : previewLogs[mode],
+    state: (mode) => mode === 'calibration' ? calibration : mode === 'single-camera-calibration' ? singleCalibration : { sessionDirectory: null },
+    settings: async (mode, topics) => {
+      const config = await readConfig();
+      const cameras = cameraTopics(config);
+      if (mode === 'calibration') return { ...config, image_topics: cameras.map((camera) => camera.topic) };
+      const maximum = mode === 'stereo-camera-calibration' ? 2 : 1;
+      if (!topics.length || topics.length > maximum || new Set(topics).size !== topics.length || topics.some((topic) =>
+          typeof topic !== 'string' || topic.length > 255 || !/^\/[A-Za-z_][A-Za-z0-9_]*(\/[A-Za-z_][A-Za-z0-9_]*)*$/.test(topic)))
+        throw new Error(maximum === 2 ? 'Select one or two distinct camera image topics' : 'Select one camera image topic');
+      let graph;
+      const serials = [];
+      for (const topic of topics) {
+        const configured = cameras.find((camera) => camera.topic === topic);
+        if (!configured) {
+          graph ??= await discoveredTopics();
+          if (!graph.some((entry) => entry.name === topic && entry.types?.includes('sensor_msgs/msg/Image')))
+            throw new Error('Selected topic must publish sensor_msgs/msg/Image');
+        }
+        serials.push(configured?.serial ?? ('topic_' + createHash('sha256').update(topic).digest('hex').slice(0, 16)));
+      }
+      return { ...config, serial_numbers: serials, image_topics: topics };
+
+    },
+  });
   async function persistLatest(result) {
-    await atomicJson(pointer, { calibration: latestCalibration, preview: previewPath, heatmaps: heatmapsDirectory,
+    await atomicJson(pointer, { calibration: latestCalibration, candidate: pendingCalibration, preview: previewPath, heatmaps: multiCoverage.directory,
       result, publishers_allowed: calibrationPublishingAllowed, tf_allowed: calibrationPublishingAllowed });
   }
   async function invalidatePublishers(reason) {
@@ -392,33 +463,33 @@ export function createWorkflows(options) {
     if (transformPublisher.status.enabled) append(calibration.logs, 'stderr', 'ROS TF stopped: ' + reason);
     if (cameraInfoPublisher.status.enabled) append(calibration.logs, 'stderr', 'ROS camera info stopped: ' + reason);
   }
-  async function stage(id, executable, args, environment = {}) {
+  async function stage(id, executable, args, environment = {}, state = calibration) {
     if (cancelled) throw new Error('Calibration cancelled');
-    calibration.stages[id] = 'running';
-    const process = launch(executable, args, environment, calibration.logs, (event) => {
-      if (id === 'capture' && event.event === 'progress') calibration.captureProgress = event;
+    state.stages[id] = 'running';
+    const process = launch(executable, args, environment, state.logs, (event) => {
+      if (id === 'capture' && event.event === 'progress') state.captureProgress = event;
     });
     pipelineChild = process;
     const result = await process.done;
     pipelineChild = null;
     if (cancelled || result.code !== 0) {
-      calibration.stages[id] = 'error';
+      state.stages[id] = 'error';
       throw new Error(cancelled ? 'Calibration cancelled' : result.error || `${id} failed (exit code ${result.code}); see calibration output`);
     }
-    calibration.stages[id] = 'success';
+    state.stages[id] = 'success';
   }
-  async function waitForCapture() {
+  async function waitForCapture(state = calibration) {
     if (cancelled) throw new Error('Calibration cancelled');
-    const remaining = (calibration.captureStartsAt ?? 0) - Date.now();
+    const remaining = (state.captureStartsAt ?? 0) - Date.now();
     if (remaining > 0) {
-      append(calibration.logs, 'stdout', `Capture starts in ${Math.ceil(remaining / 1000)} seconds`);
+      append(state.logs, 'stdout', `Capture starts in ${Math.ceil(remaining / 1000)} seconds`);
       await new Promise((resolve) => {
         const finish = () => { clearTimeout(timer); endCaptureDelay = null; resolve(); };
         const timer = setTimeout(finish, remaining);
         endCaptureDelay = finish;
       });
     }
-    calibration.captureStartsAt = null;
+    state.captureStartsAt = null;
     if (cancelled) throw new Error('Calibration cancelled');
   }
   async function requireCameraTopics(config, label) {
@@ -430,9 +501,23 @@ export function createWorkflows(options) {
       (String(camera.id) === String(serial) || camera.topic === topic) && camera.online === true));
     if (offline.length) throw new Error(`Cannot ${label}: offline ROS 2 topics: ${offline.map(({ topic }) => topic).join(', ')}. Images are required from every configured camera.`);
   }
-  async function startCalibration(quick, delaySeconds = 10) {
+  async function requireSingleTopic(config, topic) {
+    const configured = cameraTopics(config).find((camera) => camera.topic === topic);
+    const graph = await discoveredTopics().catch((error) => { if (!configured) throw error; return []; });
+    const discovered = graph.find((entry) => entry.name === topic);
+    if (discovered ? !discovered.types?.includes('sensor_msgs/msg/Image') : !configured)
+      throw new Error('Selected topic must publish sensor_msgs/msg/Image');
+    if (configured) {
+      const metadata = await options.cameraMetadata?.();
+      if (!metadata?.cameras?.some((camera) =>
+        (String(camera.id) === configured.serial || camera.topic === topic) && camera.online === true))
+        throw new Error('Cannot run calibration: offline ROS 2 image topic: ' + topic);
+    }
+  }
+  async function startCalibration(quick, delaySeconds = 10, single = false, topic = null, distortionModel = 'plumb_bob') {
     if (!quick && (!Number.isInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > 300))
       throw new Error('Capture delay must be a whole number between 0 and 300 seconds');
+    if (single && !distortionModels.has(distortionModel)) throw new Error('Unsupported distortion model');
     await initialized;
     await publishersInitialized;
     if (closing) throw new Error('MCCS is shutting down');
@@ -441,8 +526,15 @@ export function createWorkflows(options) {
     let config;
     try {
       config = await readConfig();
-      settingsValid(config, true);
-      await requireCameraTopics(config, label);
+      settingsValid(config, true, single);
+      if (single) {
+        if (typeof topic !== 'string' || topic.length > 255 || !/^\/[A-Za-z_][A-Za-z0-9_]*(\/[A-Za-z_][A-Za-z0-9_]*)*$/.test(topic))
+          throw new Error('Select a valid camera image topic');
+        await requireSingleTopic(config, topic);
+        const serial = cameraTopics(config).find((camera) => camera.topic === topic)?.serial ??
+          ('topic_' + createHash('sha256').update(topic).digest('hex').slice(0, 16));
+        config = { ...config, serial_numbers: [serial], main_cam_serial: serial, image_topics: [topic], distortion_model: distortionModel };
+      } else await requireCameraTopics(config, label);
     } catch (error) {
       if (quick) {
         await invalidatePublishers(error.message);
@@ -452,41 +544,50 @@ export function createWorkflows(options) {
     }
     if (closing) throw new Error('MCCS is shutting down');
     if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
-    active = 'calibration'; cancelled = false;
-    calibration = { running: true, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
+    active = 'calibration'; cancelled = false; pipelineMode = single ? 'single' : 'multi';
+    const state = { running: true, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
       captureStartsAt: quick || delaySeconds === 0 ? null : Date.now() + delaySeconds * 1000,
-      sessionDirectory: null, result: null, logs: [] };
+      sessionDirectory: null, result: null, captureProgress: { frames: 0, target_frames: config.calibration_capture_frames ?? 30 }, ...(single ? { topic, distortionModel } : {}), logs: [] };
+    if (single) singleCalibration = state; else calibration = state;
+    const coverage = single ? singleCoverage : multiCoverage;
     pipeline = (async () => {
       let candidate = null;
       let validationDirectory = null;
       try {
-        const root = await writableDirectory(join(dataRoot, 'calibration'));
+        const root = await writableDirectory(join(dataRoot, single ? 'single-camera-calibration' : 'calibration'));
         const session = join(root, timestampName(now()));
         if (await exists(session)) throw new Error('A calibration attempt for this second already exists; wait for the next second');
         await mkdir(session);
-        calibration.sessionDirectory = session;
+        state.sessionDirectory = session;
         const snapshot = join(session, 'settings.json');
         await atomicJson(snapshot, { ...config, savedir: session });
         validationDirectory = join(session, 'validation');
-        previewPath = null;
+        if (!single) previewPath = null;
         if (quick) {
-          candidate = await latest();
-          if (!candidate) throw new Error('No calibration is available yet. Run a full calibration first.');
+          candidate = await validationInput();
+          if (!candidate) throw new Error('No solved calibration is available yet. Record and calibrate first.');
         } else {
           const capture = join(session, 'capture');
-          await waitForCapture();
-          await requireCameraTopics(config, label);
-          await stage('capture', captureExecutable, [snapshot, capture]);
+          await waitForCapture(state);
+          if (single) await requireSingleTopic(await readConfig(), topic);
+          else await requireCameraTopics(config, label);
+          await stage('capture', captureExecutable, [snapshot, capture], {}, state);
           let captured;
           try { captured = await pngCapture(capture, config.serial_numbers); }
-          catch (error) { calibration.stages.capture = 'error'; throw error; }
+          catch (error) { state.stages.capture = 'error'; throw error; }
           const { manifest, images } = captured;
-          append(calibration.logs, 'stdout', `Captured ${manifest.frames} synchronized PNG sets in ${images}`);
-          append(calibration.logs, 'stdout', 'Computing recorded corner coverage heatmaps…');
-          await stage('calibrate', python, [heatmapScript, session]);
-          calibration.stages.calibrate = 'running';
-          await loadHeatmaps(join(session, 'heatmaps'));
-          await stage('calibrate', calibratorExecutable, [images, snapshot]);
+          if (single && manifest.frames !== (config.calibration_capture_frames ?? 30)) {
+            state.stages.capture = 'error';
+            throw new Error('Single-camera capture did not save the requested number of PNG images');
+          }
+          append(state.logs, 'stdout', single ? `Captured ${manifest.frames} PNG images from ${topic} in ${images}` :
+            `Captured ${manifest.frames} synchronized PNG sets in ${images}`);
+          append(state.logs, 'stdout', 'Computing recorded corner coverage heatmaps…');
+          await stage('calibrate', python, [heatmapScript, session], {}, state);
+          state.stages.calibrate = 'running';
+          await loadHeatmaps(join(session, 'heatmaps'), coverage);
+          if (single) await stage('calibrate', python, [singleCalibrator, session], {}, state);
+          else await stage('calibrate', calibratorExecutable, [images, snapshot], {}, state);
           candidate = join(session, `Calibration${manifest.width}x${manifest.height}.json`);
           // The unmodified native tool can return zero after a solver failure.
           try {
@@ -494,43 +595,66 @@ export function createWorkflows(options) {
             const serials = result.CAMERAS?.map((camera) => camera.SerialNumber);
             if (!serials || serials.length !== config.serial_numbers.length || config.serial_numbers.some((id) => !serials.includes(id)))
               throw new Error('Calibration output does not contain the configured cameras');
+            if (single && result.CAMERAS.some((camera) => 'Extrinsic' in camera ||
+                camera.Intrinsic?.length !== 9 || camera.Distortion?.length !== distortionModels.get(distortionModel) ||
+                camera.distortion_model !== distortionModel ||
+                [...camera.Intrinsic, ...camera.Distortion].some((value) => !Number.isFinite(value))))
+              throw new Error('Invalid intrinsic-only calibration output');
             result.image_width = manifest.width; result.image_height = manifest.height;
             await atomicJson(candidate, result);
-          } catch (error) { calibration.stages.calibrate = 'error'; throw error; }
+            if (!single) pendingCalibration = candidate;
+          } catch (error) { state.stages.calibrate = 'error'; throw error; }
         }
-        await stage('validate', python, [validator, snapshot, validationDirectory, '--calibration-file', candidate]);
+        if (!single) await stage('validate', python, [validator, snapshot, validationDirectory, '--calibration-file', candidate], {}, state);
         if (cancelled) throw new Error('Calibration cancelled');
-        latestCalibration = candidate;
-        calibrationPublishingAllowed = true;
-        calibration.result = { success: true, error: '', resultAvailable: true };
+        let intrinsicReport;
+        if (single) {
+          intrinsicReport = JSON.parse(await readFile(join(session, 'intrinsic-report.json'), 'utf8'));
+          if (!Number.isFinite(intrinsicReport.mean_reprojection_error_px) ||
+              !Number.isFinite(intrinsicReport.max_reprojection_error_px) || !Number.isInteger(intrinsicReport.points) ||
+              !Number.isFinite(intrinsicReport.rms_reprojection_error_px) || intrinsicReport.distortion_model !== distortionModel ||
+              intrinsicReport.total_frames !== (config.calibration_capture_frames ?? 30) ||
+              !Number.isInteger(intrinsicReport.used_frames) || intrinsicReport.used_frames < 3 ||
+              intrinsicReport.skipped_frames !== intrinsicReport.total_frames - intrinsicReport.used_frames ||
+              !Array.isArray(intrinsicReport.image_errors) || intrinsicReport.image_errors.length !== intrinsicReport.total_frames)
+            throw new Error('Invalid intrinsic calibration report');
+          latestSingleCalibration = candidate;
+        }
+        else { latestCalibration = candidate; if (!quick || pendingCalibration === candidate) pendingCalibration = null; calibrationPublishingAllowed = true; }
+        state.result = { success: true, error: '', resultAvailable: true };
+        if (single) state.result.report = intrinsicReport;
       } catch (error) {
         if (quick) await invalidatePublishers(error.message);
-        append(calibration.logs, 'stderr', error.message);
+        append(state.logs, 'stderr', error.message);
         for (const id of ['capture', 'calibrate', 'validate']) {
-          if (calibration.stages[id] === 'running') calibration.stages[id] = 'error';
+          if (state.stages[id] === 'running') state.stages[id] = 'error';
         }
-        calibration.result = { success: false, error: error.message, resultAvailable: false };
+        state.result = { success: false, error: error.message, resultAvailable: false };
       } finally {
-        if (validationDirectory && await exists(join(validationDirectory, 'duplicate_markers.jpg'))) {
+        if (!single && validationDirectory && await exists(join(validationDirectory, 'duplicate_markers.jpg'))) {
           previewPath = join(validationDirectory, 'duplicate_markers.jpg');
-          calibration.result.resultAvailable = true;
-          calibration.result.previewKind = 'duplicate-markers';
-        } else if (validationDirectory && await exists(join(validationDirectory, 'back_projeced3d.jpg'))) {
+          state.result.resultAvailable = true;
+          state.result.previewKind = 'duplicate-markers';
+        } else if (!single && validationDirectory && await exists(join(validationDirectory, 'back_projeced3d.jpg'))) {
           previewPath = join(validationDirectory, 'back_projeced3d.jpg');
-          calibration.result.resultAvailable = true;
-          try { calibration.result.report = JSON.parse(await readFile(join(validationDirectory, 'validation.json'), 'utf8')); } catch {}
+          state.result.resultAvailable = true;
+          try { state.result.report = JSON.parse(await readFile(join(validationDirectory, 'validation.json'), 'utf8')); } catch {}
         }
-        calibration.result.finishedAt = Date.now();
-        if (calibration.sessionDirectory) {
-          try { await atomicJson(join(calibration.sessionDirectory, 'result.json'), { ...calibration.result, calibration: candidate }); }
-          catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration outcome: ' + error.message); }
+        state.result.finishedAt = Date.now();
+        if (state.sessionDirectory) {
+          try { await atomicJson(join(state.sessionDirectory, 'result.json'), { ...state.result, calibration: candidate }); }
+          catch (error) { append(state.logs, 'stderr', 'Could not save calibration outcome: ' + error.message); }
         }
         try {
-          await persistLatest(calibration.result);
-          if (calibration.result.success && !closing) await updatePublishers(latestCalibration);
-        } catch (error) { append(calibration.logs, 'stderr', 'Could not save calibration index: ' + error.message); }
-        calibration.captureStartsAt = null;
-        calibration.running = false; active = null; pipeline = null;
+          if (single) await atomicJson(singlePointer, { calibration: latestSingleCalibration, heatmaps: coverage.directory,
+            result: state.result, topic: state.topic, distortionModel: state.distortionModel, sessionDirectory: state.sessionDirectory });
+          else {
+            await persistLatest(state.result);
+            if (state.result.success && !closing) await updatePublishers(latestCalibration);
+          }
+        } catch (error) { append(state.logs, 'stderr', 'Could not save calibration index: ' + error.message); }
+        state.captureStartsAt = null;
+        state.running = false; active = null; pipeline = null; pipelineMode = null;
       }
     })();
     return { running: true };
@@ -552,13 +676,35 @@ export function createWorkflows(options) {
   return {
     close: async () => { closing = true; await Promise.all([
       publishersInitialized, ...publishers.map((publisher) => publisher.close()),
-      stopRecording(), cancelCalibration(), terminate(frameProcess)]); },
+      stopRecording(), cancelCalibration(), terminate(frameProcess), live.close()]); },
     handle: async (request, response, path, url) => {
-      if (!path.startsWith('/local-api/recorder/') && !path.startsWith('/local-api/calibration/')) return false;
+      if (!path.startsWith('/local-api/recorder/') && !path.startsWith('/local-api/calibration/') && !path.startsWith('/local-api/single-camera-calibration/') && !path.startsWith('/local-api/hand-eye-calibration/') && !path.startsWith('/local-api/stereo-camera-calibration/')) return false;
       await initialized;
       await publishersInitialized;
       try {
-        if (path === '/local-api/recorder/config' && request.method === 'GET') {
+        if (await live.handle(request, response, path, url)) return true;
+        if (path === '/local-api/single-camera-calibration/status' && request.method === 'GET') {
+          json(response, 200, { ...singleCalibration, heatmaps: singleCoverage.report, serverTime: Date.now(),
+            logs: singleCalibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
+        } else if (path === '/local-api/single-camera-calibration/run' && request.method === 'POST') {
+          const values = await body(request);
+          json(response, 202, await startCalibration(false, values?.delaySeconds, true, values?.topic, values?.distortionModel));
+        } else if (path === '/local-api/single-camera-calibration/cancel' && request.method === 'POST') {
+          if (pipelineMode === 'single') await cancelCalibration();
+          json(response, 200, { running: false });
+        } else if (path === '/local-api/single-camera-calibration/latest-json' && ['GET', 'HEAD'].includes(request.method)) {
+          await serveFile(request, response, latestSingleCalibration, 'application/json');
+        } else if (path.startsWith('/local-api/single-camera-calibration/heatmaps/') && ['GET', 'HEAD'].includes(request.method)) {
+          const serial = path.slice('/local-api/single-camera-calibration/heatmaps/'.length);
+          const camera = singleCoverage.report?.cameras.find((camera) => camera.serial === serial);
+          if (!camera || (url.searchParams.has('session') && url.searchParams.get('session') !== singleCoverage.report.session))
+            json(response, 404, { error: 'No heatmap is available for this camera/session' });
+          else {
+            const file = await heatmapFile(singleCoverage.directory, camera.serial, camera.file);
+            await serveFile(request, response, file ? join(singleCoverage.directory, file) : null,
+              file?.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
+          }
+        } else if (path === '/local-api/recorder/config' && request.method === 'GET') {
           const config = await readConfig();
           const snapshot = await options.cameraMetadata().catch(() => ({ cameras: [] }));
           let topicsError = '';
@@ -585,14 +731,15 @@ export function createWorkflows(options) {
         } else if (path === '/local-api/recorder/frame' && request.method === 'POST') {
           json(response, 200, await recordFrame(request));
         } else if (path === '/local-api/calibration/status' && request.method === 'GET') {
-          json(response, 200, { ...calibration, heatmaps, transforms: transformPublisher.status,
+          const validationFile = await validationInput();
+          json(response, 200, { ...calibration, validationAvailable: Boolean(validationFile), validationUsesCandidate: Boolean(validationFile && validationFile === pendingCalibration), heatmaps: multiCoverage.report, transforms: transformPublisher.status,
             cameraInfo: cameraInfoPublisher.status, serverTime: Date.now(),
             logs: calibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
         } else if ((path === '/local-api/calibration/run' || path === '/local-api/calibration/validate') && request.method === 'POST') {
           const values = await body(request);
           json(response, 202, await startCalibration(path.endsWith('/validate'), values?.delaySeconds));
         } else if (path === '/local-api/calibration/cancel' && request.method === 'POST') {
-          await cancelCalibration(); json(response, 200, { running: false });
+          if (pipelineMode === 'multi') await cancelCalibration(); json(response, 200, { running: false });
         } else if (path === '/local-api/calibration/latest-json' && ['GET', 'HEAD'].includes(request.method)) {
           await serveFile(request, response, await latest(), 'application/json');
         } else if (path === '/local-api/calibration/result' && ['GET', 'HEAD'].includes(request.method)) {
@@ -609,16 +756,18 @@ export function createWorkflows(options) {
           await serveFile(request, response, image, 'image/jpeg');
         } else if (path.startsWith('/local-api/calibration/heatmaps/') && ['GET', 'HEAD'].includes(request.method)) {
           const serial = path.slice('/local-api/calibration/heatmaps/'.length);
-          const camera = heatmaps?.cameras.find((camera) => camera.serial === serial);
-          if (!camera || (url.searchParams.has('session') && url.searchParams.get('session') !== heatmaps.session))
+          const camera = multiCoverage.report?.cameras.find((camera) => camera.serial === serial);
+          if (!camera || (url.searchParams.has('session') && url.searchParams.get('session') !== multiCoverage.report.session))
             json(response, 404, { error: 'No heatmap is available for this camera/session' });
           else {
-            const file = await heatmapFile(heatmapsDirectory, camera.serial, camera.file);
-            await serveFile(request, response, file ? join(heatmapsDirectory, file) : null,
+            const file = await heatmapFile(multiCoverage.directory, camera.serial, camera.file);
+            await serveFile(request, response, file ? join(multiCoverage.directory, file) : null,
               file?.endsWith('.svg') ? 'image/svg+xml' : 'image/png');
           }
-        } else if (path === '/local-api/calibration/guide' && request.method === 'GET') {
-          await serveFile(request, response, options.guide ?? '/opt/mccs/web/calibration-guide.gif', 'image/gif');
+        } else if (['/local-api/calibration/guide', '/local-api/single-camera-calibration/guide'].includes(path) && request.method === 'GET') {
+          const single = path.includes('single-camera');
+          const guide = single ? options.singleGuide ?? process.env.SINGLE_CAMERA_CALIBRATION_GUIDE_GIF : options.multiGuide ?? process.env.MULTI_CAMERA_CALIBRATION_GUIDE_GIF;
+          await serveFile(request, response, guide || options.guide || '/opt/mccs/web/calibration-guide.gif', 'image/gif');
         } else json(response, 404, { error: 'Unknown recording/calibration endpoint' });
       } catch (error) { json(response, 400, { error: error.message }); }
       return true;

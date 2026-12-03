@@ -52,6 +52,54 @@ on the availability of matching source frames and on image-writing throughput.
 
    Move the board through different positions and orientations during capture.
 
+Inspect recording live
+----------------------
+
+Both **Multi Camera Calibration** and **Single Camera Calibration** open on
+**Live views**. The multi-camera view uses a compact three-column grid; the
+single-camera view follows the image topic selected in its compact dropdown
+above the preview. **Hand-Eye Calibration** also provides a one-topic live view.
+**Stereo Camera Calibration** has independent **Left camera image topic** and
+**Right camera image topic** dropdowns and side-by-side previews. These menus
+list configured and discovered ``sensor_msgs/msg/Image`` topics, remember choices
+per tab, and work even when other cameras are offline. Stereo selections must
+be distinct. Both preview tabs support enlargement while their calibration
+workflows remain under construction.
+
+Previews are bounded by
+480 × 360 pixels and updated at up to 2.5 Hz, independently of PNG capture and
+without a video encoder. The tiles crop the image to their viewport; calibration
+images retain their full source resolution.
+
+Select **Enlarge all camera views** to inspect the entire tiled view together.
+Escape or the close button returns to the compact view. **Heatmap overlay**
+superimposes accumulated corner coverage on each live image. **Heatmaps** shows
+coverage alone. Coverage counts detections from the PNGs actually recorded,
+not extra preview frames, and resets for each recording. The analysed-image
+count may trail capture while detections are processed. **Guide** switches to
+the tab's animation without leaving the recording monitor.
+
+After the countdown, the same position in the stage strip shows a recording
+progress bar and captured/target counts. The action is named
+**Record and Calibrate** in both tabs. The navigation also includes
+**Hand-Eye Calibration** and the **Robot-Camera Calibration** placeholder.
+
+Configure separate GIF guides
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The two implemented calibration tabs can use separate guide GIFs. Put them in
+the mounted ``cfg`` directory and set these optional ``.env`` values, using
+paths inside the container:
+
+.. code-block:: ini
+
+   MULTI_CAMERA_CALIBRATION_GUIDE_GIF=/home/docker/workspace/cfg/multi.gif
+   SINGLE_CAMERA_CALIBRATION_GUIDE_GIF=/home/docker/workspace/cfg/single.gif
+
+An unset value uses the bundled guide. Recreate the service after changing
+these settings. The live grid remains the default; **Guide** selects the
+corresponding tab's GIF.
+
 Inspect coverage heatmaps
 -------------------------
 
@@ -67,6 +115,23 @@ improve the board motion and repeat capture before relying on the calibration.
    :alt: Per-camera ChArUco corner coverage heatmap with inner and outer image regions.
 
    Coverage shows where the captured board observations constrain calibration.
+
+Understand recorder discards
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``session.json`` keeps ``dropped_frames`` for compatibility. It counts local
+recorder discards and does not measure camera clock synchronization or network
+packet loss. ``frame_discard_reasons`` separates unmatched timestamps, discards
+before the first capture, queue overflow, and duplicate timestamps. The
+before-first-capture count is a subset of unmatched timestamps, not an extra
+category to add. ``capture_interval_skipped_frames`` counts complete matched
+sets intentionally skipped to enforce capture spacing. ``unused_buffered_frames``
+counts buffered images left after the requested capture completes.
+
+Use ``max_skew_ns`` and each saved set's ``skew_ns`` in
+``frame_timestamps.jsonl`` to inspect actual capture synchronization. Zero means
+the saved camera images have identical header timestamps, even if some input
+images were discarded while finding complete sets.
 
 Inspect validation
 ------------------
@@ -99,6 +164,15 @@ To check an existing calibration, place the board in the rig and select
 **Quick validation**. This uses fresh images without running another full
 capture and solve sequence.
 
+Validation captures its new synchronized PNG set using the same native recorder
+as **Record frame** and calibration capture. Inputs and timestamps are retained
+under the attempt's ``validation/capture/`` directory. If solving finished but
+validation acquisition failed before any calibration was published,
+**Quick validation** can retry that solved candidate without recording the
+calibration sequence again. The candidate becomes available to Copy calibration,
+the 3D view, and ROS publishers only after validation passes. Retries remain
+available after restarting the service.
+
 If duplicate marker IDs are reported, inspect the validation preview for the
 boxed detections. Remove extra boards or markers with repeated IDs from the
 scene, and check possible false detections before retrying.
@@ -109,6 +183,57 @@ scene, and check possible false detections before retrying.
    Duplicate IDs can indicate extra markers, multiple boards, or false detections.
 
 Continue with :doc:`viewer` to inspect the camera arrangement in 3D.
+
+Calibrate one camera
+--------------------
+
+`Open Single Camera Calibration <../../?tab=single-camera-calibration>`_ and
+choose **Camera image topic** from the dropdown. It lists configured and
+discovered ``sensor_msgs/msg/Image`` topics using the same discovery as Record.
+Only the selected camera needs to deliver images; other cameras may be offline.
+
+Choose **Distortion model**: Brown–Conrady (``plumb_bob``, 5 coefficients),
+rational polynomial (8 coefficients), or fisheye/equidistant (4 coefficients).
+The solver uses the selected model for both fitting and reprojection.
+Set **Capture delay (seconds)** and select **Record and Calibrate**. The browser
+remembers the selected topic, model, and delay. Set the delay to 0 for immediate capture,
+or use **Cancel calibration** to stop either the countdown or capture.
+Move the same ChArUco board across the image at different angles. The frame count
+and spacing use ``calibration_capture_frames`` and
+``calibration_capture_interval_ms``, with defaults of 30 frames and 500 ms.
+The camera must publish RGB8 images with increasing, nonzero header timestamps.
+
+The tab shows capture progress, an expandable corner coverage heatmap, RMS,
+mean, and maximum reprojection errors on the captured board observations, and a
+console containing capture and solver errors. At least three frames must contain six non-collinear
+ChArUco corners. Use varied board positions and angles to constrain the lens fit.
+
+Each attempt saves its original lossless PNGs, timestamps, settings, heatmap,
+``intrinsic-report.json``, and outcome in
+``data/single-camera-calibration/<timestamp>/``. Successful output is
+``Calibration<width>x<height>.json`` with the existing ``CAMERAS`` array and
+``SerialNumber``, ``ID``, ``Intrinsic``, and ``Distortion`` fields. ``Intrinsic``
+contains nine row-major values; ``Distortion`` contains the selected model's
+coefficients, identified by the camera's ``distortion_model`` field. The JSON's
+``reprojection_error`` object and ``intrinsic-report.json`` contain aggregate
+errors and an ``image_errors`` entry for every recorded image. Aggregate RMS
+and mean errors weight all detected corners equally across evaluated frames.
+**Per-image errors** shows each image's RMS, mean, maximum, and detected corner
+count. Images without sufficient non-collinear corners have an explicit skipped
+status and reason, with no error value; the summary gives evaluated/total and
+skipped image counts. These errors measure the fit on the calibration images,
+so inspect coverage and per-image errors when assessing the distortion model.
+The single-camera output omits ``Extrinsic``.
+Configured topics keep their camera serial; other discovered image topics use a
+stable ``topic_<hash>`` ID, with the original topic saved in ``settings.json``
+and ``capture/session.json``.
+
+**Copy calibration** copies the last successful single-camera JSON. The
+``data/single-camera-calibration/latest.json`` index keeps that result available
+after restart. Failed or cancelled attempts preserve it. Single-camera sessions
+and results are separate from the multi-camera calibration and ROS publishers.
+The reported single-camera error measures the captured observations; the
+multi-camera tab's live validation and 3D view apply to rig calibration.
 
 Publish camera transforms in ROS 2
 ----------------------------------

@@ -14,4 +14,4 @@ data/calibration/
 data/.session-settings/
 data/recordings/**
 data/test/ros2-stage3-verification/
-dev_notes.md
+./dev_notes.md

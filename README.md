@@ -53,6 +53,8 @@ application build commands at startup.
 
 * Color Calibration
 * Single intrinsic calibraion
+* Stereo Calibration
+* Hand-Eye Calibration
 
 |  |  |
 |:---:|:---:|

@@ -17,6 +17,7 @@ const stages: Array<{ id: CalibrationStage; label: string }> = [
   { id: "capture", label: "Record" }, { id: "calibrate", label: "Calibrate" }, { id: "validate", label: "Validate" },
 ];
 const delayStorageKey = "multicamstudio-calibration-delay";
+const validationStorageKey = "multicamstudio-calibration-validate";
 const validDelay = (value: number) => Number.isInteger(value) && value >= 0 && value <= 300;
 
 function ReprojectionLegend({ colors }: { colors: Array<{ serial: string; color: string }> }) {
@@ -38,6 +39,10 @@ export default function CalibrationPage() {
   } | null>(null);
   const [show3D, setShow3D] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [validateAfterCalibration, setValidateAfterCalibration] = useState(() => {
+    try { return window.localStorage.getItem(validationStorageKey) !== "false"; }
+    catch { return true; }
+  });
   const [captureDelay, setCaptureDelay] = useState(() => {
     try {
       const saved = window.localStorage.getItem(delayStorageKey);
@@ -60,6 +65,10 @@ export default function CalibrationPage() {
     try { window.localStorage.setItem(delayStorageKey, String(captureDelay)); }
     catch { /* The setting still works for this visit. */ }
   }, [captureDelay]);
+  useEffect(() => {
+    try { window.localStorage.setItem(validationStorageKey, String(validateAfterCalibration)); }
+    catch { /* The option still works for this visit. */ }
+  }, [validateAfterCalibration]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (countdownDeadline.current !== null)
@@ -95,7 +104,7 @@ export default function CalibrationPage() {
     }
     setBusy(true); setError(""); setCopied(false);
     try {
-      await calibrationCommand(action, action === "run" ? captureDelay : undefined);
+      await calibrationCommand(action, action === "run" ? captureDelay : undefined, validateAfterCalibration);
       applyStatus(await getCalibrationStatus());
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Calibration command failed"); }
     finally { setBusy(false); }
@@ -141,7 +150,7 @@ export default function CalibrationPage() {
     <div className="two-column-layout">
       <section className="surface settings-card">
         <CalibrationMonitor session={status?.sessionDirectory} captureProgress={<CalibrationCaptureProgress status={status} countdown={countdown} />} />
-        <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, synchronized image sets are saved at least 0.5 seconds apart. Keep the board visible for live validation after capture.</p>
+        <p className="recorder-note">All cameras must deliver RGB8 images at the same resolution. After the countdown, synchronized image sets are saved at least 0.5 seconds apart.</p>
         {status?.captureProgress && status.running && <p className="recorder-note">Captured {status.captureProgress.frames} / {status.captureProgress.target_frames} synchronized image sets.</p>}
         <div className="form-stack calibration-delay">
           <label>Capture delay (seconds)<input type="number" min="0" max="300" step="1"
@@ -152,6 +161,12 @@ export default function CalibrationPage() {
             {validDelay(captureDelay) ? "Time to get into position. Set 0 to skip the delay. Quick validation starts immediately."
               : "Enter a whole number between 0 and 300 seconds."}</small>
         </div>
+        <label className="calibration-validation-option"><input type="checkbox" checked={validateAfterCalibration}
+          disabled={demoMode || Boolean(running)} onChange={(event) => setValidateAfterCalibration(event.currentTarget.checked)} />
+          <span>Validate after calibration</span></label>
+        <p className="recorder-note">{validateAfterCalibration
+          ? "Keep the board visible to every camera for the live validation after capture."
+          : "Skip the live check when the board cannot be seen by every camera. The computed calibration will be available in the 3D view and clipboard."}</p>
         <button className="primary-button capture-button full calibration-start-button" disabled={Boolean(running) || !status || !validDelay(captureDelay) || Boolean(runError)}
           aria-describedby={runError ? "calibration-topic-error" : undefined} title={runError || undefined}
           onClick={() => void command("run")}><Play size={18} />{showCountdown ? "Preparing capture…" : running ? "Calibration running…" : "Record and Calibrate"}</button>
@@ -162,6 +177,7 @@ export default function CalibrationPage() {
       <section className="surface preview-card">
         <div className="section-title"><div className="title-icon"><Image size={19} /></div><div><h2>Validation preview</h2><p>{duplicatePreview
           ? "Red boxes: duplicate marker IDs · Click the preview to enlarge"
+          : status?.result?.validation === "skipped" ? "Live validation was skipped for this calibration."
           : previewViews.length ? "Circles: detected · Cross colors: board pose from each camera · Click a view for HD and zoom"
             : status?.result?.report?.camera_colors?.length ? "Circles: detected · Colored crosses: reprojected" : "Green: detected corners · Red: reprojected corners"}</p></div></div>
         {previewMissing && demoMode ? <div className="validation-preview"><p>Add the calibrated board image configured in demo/config.json.</p></div> : status?.result?.resultAvailable && !status.running ? previewViews.length > 0
@@ -179,13 +195,17 @@ export default function CalibrationPage() {
           <img className="calibration-result" src={`${assetUrl(calibrationResultUrl)}?v=${previewVersion}`} alt={duplicatePreview
             ? "Validation camera images with duplicate marker IDs highlighted in red"
             : "Calibration reprojection for each camera"} onError={() => setPreviewMissing(true)} />
-        </button> : <div className="validation-preview"><p>{running ? "Waiting for validation…" : "Run calibration or quick validation to check the result."}</p></div>}
+        </button> : <div className="validation-preview"><p>{status?.result?.validation === "skipped"
+          ? "Validation skipped. Use Quick validation whenever the board is visible to every camera."
+          : running ? (status?.validationEnabled === false ? "Validation is disabled for this capture." : "Waiting for validation…")
+            : "Run calibration or quick validation to check the result."}</p></div>}
         {!duplicatePreview && !status?.running && status?.result?.resultAvailable && Boolean(status.result.report?.camera_colors?.length) &&
           <ReprojectionLegend colors={previewColors} />}
         {!demoMode && !duplicatePreview && !status?.running && status?.result?.resultAvailable && previewViews.length === 0 &&
           <p className="recorder-note">Run Quick validation to generate individual HD camera views for this saved calibration.</p>}
         {status?.result && !status.running && !(demoMode && previewMissing) && <p className={status.result.success ? "settings-success" : "settings-error"} role="status">
-          {status.result.success ? (demoMode ? "Saved calibration preview · UI demo" : "Calibration validation passed.") : status.result.error}
+          {status.result.success ? (demoMode ? "Saved calibration preview · UI demo" : status.result.validation === "skipped"
+            ? "Calibration computed. Validation skipped." : "Calibration validation passed.") : status.result.error}
         </p>}
         {status?.result?.report && <p className="recorder-note">Mean triangulated reprojection error: {status.result.report.mean_reprojection_error_px.toFixed(2)} px · {status.result.report.points} shared corners</p>}
         <div className="calibration-result-actions">
@@ -200,6 +220,6 @@ export default function CalibrationPage() {
     {expandedPreview && <ValidationImageDialog views={expandedPreview.views} initialIndex={expandedPreview.initialIndex}
       legend={previewColors.length > 0 ? <ReprojectionLegend colors={previewColors} /> : undefined}
       onClose={() => setExpandedPreview(null)} />}
-    {show3D && <Calibration3DDialog onClose={() => setShow3D(false)} />}
+    {show3D && <Calibration3DDialog version={status?.result?.finishedAt} onClose={() => setShow3D(false)} />}
   </div>;
 }

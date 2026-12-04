@@ -96,7 +96,7 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
     if(!process.argv[2].endsWith('/images')||readdirSync(process.argv[2]).filter(name=>name.endsWith('.png')).length!==6)process.exit(2);
     if(!existsSync(process.argv[2]+'/../../heatmaps/summary.json'))process.exit(3);
     const config=JSON.parse(readFileSync(process.argv[3]));
-    writeFileSync(config.savedir+'/Calibration160x120.json',JSON.stringify({main_cam_serial:config.main_cam_serial,CAMERAS:config.serial_numbers.map(sn=>({SerialNumber:sn,Intrinsic:[100,0,80,0,100,60,0,0,1],Distortion:[0,0,0,0,0],Extrinsic:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}))}));`);
+    writeFileSync(config.savedir+'/Calibration160x120.json',JSON.stringify({main_cam_serial:config.main_cam_serial,CAMERAS:config.serial_numbers.map(sn=>({SerialNumber:sn,Intrinsic:[100,0,80,0,100,60,0,0,1],Distortion:[0,0,0,0,0],Extrinsic:config.__invalidSolve?[]:[1,0,0,config.__shift??0,0,1,0,0,0,0,1,0,0,0,0,1]}))}));`);
   const validator = await mock('validator', `import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
     const config=JSON.parse(readFileSync(process.argv[2]));mkdirSync(process.argv[3]);
     if(config.__duplicates){
@@ -435,6 +435,61 @@ test('recording lifecycle and calibration publication, failure, exclusivity, can
   assert.equal((await post('/local-api/calibration/cancel')).status, 200);
   assert.equal((await finished()).result.success, false);
   assert.equal(JSON.parse(await readFile(configPath)).__wait, true); // Mounted source is never rewritten.
+  for (const validate of [null, 'false', 0])
+    assert.equal((await post('/local-api/calibration/run', { delaySeconds: 0, validate })).status, 400);
+
+  // The board need not be visible in every camera for the post-solve check.
+  // A validator which would fail must never be invoked when it is disabled.
+  for (const shift of [123, 456]) {
+    await writeFile(configPath, JSON.stringify({ ...config, __reject: true, __shift: shift }));
+    assert.equal((await post('/local-api/calibration/run', { delaySeconds: 0, validate: false })).status, 202);
+    const skipped = await finished();
+    assert.equal(skipped.result.success, true);
+    assert.equal(skipped.result.validation, 'skipped');
+    assert.equal(skipped.result.resultAvailable, false, 'A skipped check has no validation preview');
+    assert.deepEqual(Object.values(skipped.stages), ['success', 'success', 'skipped']);
+    assert.equal(skipped.validationAvailable, true);
+    assert.ok(!(await readdir(skipped.sessionDirectory)).includes('validation'));
+    assert.equal((await fetch(base + '/local-api/calibration/result')).status, 404);
+    const jsonUrl = base + '/local-api/calibration/latest-json';
+    assert.equal((await fetch(jsonUrl, { method: 'HEAD' })).status, 200);
+    assert.equal((await (await fetch(jsonUrl)).json()).CAMERAS[0].Extrinsic[3], shift,
+      'Viewer and clipboard receive the newest computed calibration');
+    const index = JSON.parse(await readFile(join(data, 'calibration/latest.json')));
+    assert.equal(index.calibration, join(skipped.sessionDirectory, 'Calibration160x120.json'));
+    assert.equal(index.candidate, null);
+    assert.equal(index.result.validation, 'skipped');
+    assert.equal(skipped.transforms.calibration, index.calibration);
+    assert.equal(skipped.cameraInfo.calibration, index.calibration);
+    assert.equal(JSON.parse(await readFile(join(skipped.sessionDirectory, 'settings.json'))).validate_after_calibration, false);
+  }
+  const restored = createWorkflows({ config: configPath, dataRoot: data,
+    publishCalibrationTf: false, publishCalibrationCameraInfo: false });
+  const restoredServer = createHttpServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (!await restored.handle(req, res, url.pathname, url)) res.writeHead(404).end();
+  });
+  await new Promise(done => restoredServer.listen(0, '127.0.0.1', done));
+  try {
+    const restoredBase = `http://127.0.0.1:${restoredServer.address().port}/local-api/calibration/`;
+    assert.equal((await (await fetch(restoredBase + 'latest-json')).json()).CAMERAS[0].Extrinsic[3], 456);
+    const status = await (await fetch(restoredBase + 'status')).json();
+    assert.equal(status.result.validation, 'skipped');
+    assert.equal(status.stages.validate, 'skipped');
+  } finally {
+    await restored.close(); restoredServer.closeAllConnections();
+    await new Promise(done => restoredServer.close(done));
+  }
+  // Quick validation remains a real check even if the previous full run skipped it.
+  await post('/local-api/calibration/validate', { validate: false });
+  assert.equal((await finished()).stages.validate, 'error');
+  assert.equal((await get('/local-api/calibration/latest-json')).CAMERAS[0].Extrinsic[3], 456);
+  await writeFile(configPath, JSON.stringify({ ...config, __invalidSolve: true }));
+  await post('/local-api/calibration/run', { delaySeconds: 0, validate: false });
+  const invalid = await finished();
+  assert.equal(invalid.stages.calibrate, 'error');
+  assert.equal(invalid.result.success, false);
+  assert.equal((await get('/local-api/calibration/latest-json')).CAMERAS[0].Extrinsic[3], 456);
 });
 
 test('offline heatmaps are discovered and restored after restarting the API', async (context) => {

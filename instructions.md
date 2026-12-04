@@ -145,7 +145,7 @@ at **1040 × 720 mm including its border**, with **80 mm squares**, if using the
 supplied board settings. Mount it flat on a rigid backing; a flexible or bent
 board degrades calibration accuracy.
 
-1. Make the board visible in every camera and open Calibration.
+1. Open Calibration and move the board through the camera views during recording.
    Record and Calibrate and Quick validation are greyed out until every configured
    camera topic is delivering images. Each button shows its own message naming
    offline topics or reporting unavailable monitoring. These conditions are also
@@ -160,11 +160,21 @@ board degrades calibration accuracy.
    with `calibration_capture_interval_ms` in `cfg/CameraCalibrationSettings.json`.
    Defaults are 30 and 500 ms. The minimum spacing is 0.5 seconds; smaller positive
    values are raised to 500 ms. Changes apply to the next calibration run.
-3. Keep it visible for the final live-image validation. The GUI reports the
-   capture, solve, and validation stages and shows the reprojection result.
+3. **Validate after calibration** is enabled by default. Keep the board visible
+   to every camera for this final live-image check. If the rig cannot see the
+   board in every camera at once, uncheck the option before starting. The browser
+   remembers this choice. The solve then completes with validation marked
+   **skipped**, and the latest computed calibration immediately becomes available
+   in **3D view** and **Copy calibration**, including after a service restart.
 4. Use Quick validation later to check the latest calibration without solving
    again. Quick validation starts immediately, without a countdown. The 3D view
-   and Copy calibration controls use the published result.
+   and Copy calibration controls use the latest successful pipeline result,
+   including a solve completed with validation disabled.
+
+The sidebar shows workstation **CPU** and **RAM** usage, updated every three
+seconds. Hover over RAM to see used and total memory. These are host Linux usage
+counters, including when MCCS runs in Docker. Unavailable readings show a dash;
+the static demo does not display workstation usage.
 
 Validation checks every camera for duplicate ArUco marker IDs. If it finds any,
 the Validation preview shows only affected camera images, with repeated markers

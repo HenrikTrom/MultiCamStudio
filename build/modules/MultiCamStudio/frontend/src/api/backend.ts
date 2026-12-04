@@ -143,7 +143,7 @@ type CalibrationStreamEvent =
   | ({ type: "complete" } & CalibrationResult);
 
 export type CalibrationStage = "capture" | "calibrate" | "validate";
-export type CalibrationStageState = "pending" | "running" | "success" | "error";
+export type CalibrationStageState = "pending" | "running" | "success" | "error" | "skipped";
 
 async function runCalibrationProcess(
   endpoint: string,
@@ -183,6 +183,18 @@ export function runValidation(
 export const calibrationResultUrl = "/local-api/calibration/result";
 export const calibrationGuideUrl = "/local-api/calibration/guide";
 export const latestCalibrationJsonUrl = "/local-api/calibration/latest-json";
+
+export type SystemStatus = {
+  cpuPercent: number | null;
+  ramUsedBytes: number | null;
+  ramTotalBytes: number | null;
+  updatedAt: number | null;
+};
+export async function getSystemStatus(signal: AbortSignal): Promise<SystemStatus> {
+  const response = await apiFetch("/local-api/system/status", { cache: "no-store", signal });
+  if (!response.ok) throw new Error("Workstation usage unavailable");
+  return response.json();
+}
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
@@ -227,6 +239,7 @@ export const makeLog = (
 ): LogEntry => ({ id, message, level, time: now(), timestamp: Date.now() });
 
 export type CalibrationStatus = {
+  validationEnabled?: boolean;
   validationAvailable?: boolean;
   validationUsesCandidate?: boolean;
   running: boolean;
@@ -239,6 +252,7 @@ export type CalibrationStatus = {
     totalFrames: number; detectedFrames: number; corners: number;
     coveragePercent: number; borderCoveragePercent: number }> } | null;
   result: { success: boolean; error: string; resultAvailable: boolean; finishedAt?: number;
+    validation?: "passed" | "skipped";
     previewKind?: "duplicate-markers";
     report?: { mean_reprojection_error_px: number; max_reprojection_error_px: number; points: number;
       preview_views?: Array<{ serial: string; file: string; thumbnail_file: string }>;
@@ -250,10 +264,10 @@ export async function getCalibrationStatus(after = 0): Promise<CalibrationStatus
   if (!response.ok) throw new Error("Calibration service unavailable");
   return response.json();
 }
-export async function calibrationCommand(action: "run" | "validate" | "cancel", delaySeconds?: number) {
+export async function calibrationCommand(action: "run" | "validate" | "cancel", delaySeconds?: number, validate = true) {
   const response = await apiFetch(`/local-api/calibration/${action}`, { method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: action === "run" ? JSON.stringify({ delaySeconds }) : undefined });
+    body: action === "run" ? JSON.stringify({ delaySeconds, validate }) : undefined });
   const value = await response.json();
   if (!response.ok) throw new Error(value.error ?? "Calibration command failed");
   return value;

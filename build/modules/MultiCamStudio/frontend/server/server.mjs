@@ -1,6 +1,7 @@
 import { createWorkflows } from './workflows.mjs';
 import { createCameraControl } from './camera-control.mjs';
 import { webHost } from './network.mjs';
+import { createSystemMonitor } from './system-status.mjs';
 import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -32,6 +33,7 @@ export async function startMccs(options = {}) {
     return response.json();
   };
   const workflows = createWorkflows({ ...options, config, cameraMetadata });
+  const systemMonitor = createSystemMonitor();
   const logs = [];
   let nextId = 1;
   let child = null;
@@ -120,6 +122,9 @@ export async function startMccs(options = {}) {
       const path = url.pathname;
       if (path === '/healthz' && request.method === 'GET') {
         return json(response, 200, { status: 'ok', streaming: await healthy() });
+      }
+      if (path === '/local-api/system/status' && request.method === 'GET') {
+        return json(response, 200, await systemMonitor.status());
       }
       if (path === '/local-api/camera-stream/status' && request.method === 'GET') {
         const after = Number(url.searchParams.get('after') || 0);
@@ -213,6 +218,7 @@ export async function startMccs(options = {}) {
   void start().catch((error) => log('stderr', error.message));
   return { server, start, stop, close: async () => {
     closing = true;
+    await systemMonitor.close();
     await cameraControl.close();
     await workflows.close();
     await stop();

@@ -216,6 +216,7 @@ export function createWorkflows(options) {
       if (saved.candidate && within(saved.candidate) && await exists(saved.candidate)) pendingCalibration = saved.candidate;
       if (saved.preview && within(saved.preview) && await exists(saved.preview)) previewPath = saved.preview;
       calibration.result = saved.result ?? null;
+      if (calibration.result?.validation === 'skipped') calibration.stages.validate = 'skipped';
       if (saved.heatmaps) await loadHeatmaps(saved.heatmaps);
     } catch { /* A new workspace has no published calibration yet. */ }
     try {
@@ -518,7 +519,10 @@ export function createWorkflows(options) {
         throw new Error('Cannot run calibration: offline ROS 2 image topic: ' + topic);
     }
   }
-  async function startCalibration(quick, delaySeconds = 10, single = false, topic = null, distortionModel = 'plumb_bob') {
+  async function startCalibration(quick, { delaySeconds = 10, single = false, topic = null,
+    distortionModel = 'plumb_bob', validate = true } = {}) {
+    if (typeof validate !== 'boolean') throw new Error('Validate after calibration must be a boolean');
+    const shouldValidate = !single && (quick || validate);
     if (!quick && (!Number.isInteger(delaySeconds) || delaySeconds < 0 || delaySeconds > 300))
       throw new Error('Capture delay must be a whole number between 0 and 300 seconds');
     if (single && !distortionModels.has(distortionModel)) throw new Error('Unsupported distortion model');
@@ -550,6 +554,7 @@ export function createWorkflows(options) {
     if (active || frameProcess || frameStarting) throw new Error('Stop the current recording or frame capture first');
     active = 'calibration'; cancelled = false; pipelineMode = single ? 'single' : 'multi';
     const state = { running: true, stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' },
+      validationEnabled: shouldValidate,
       captureStartsAt: quick || delaySeconds === 0 ? null : Date.now() + delaySeconds * 1000,
       sessionDirectory: null, result: null, captureProgress: { frames: 0, target_frames: config.calibration_capture_frames ?? 30 }, ...(single ? { topic, distortionModel } : {}), logs: [] };
     if (single) singleCalibration = state; else calibration = state;
@@ -564,7 +569,7 @@ export function createWorkflows(options) {
         await mkdir(session);
         state.sessionDirectory = session;
         const snapshot = join(session, 'settings.json');
-        await atomicJson(snapshot, { ...config, savedir: session });
+        await atomicJson(snapshot, { ...config, savedir: session, ...(!single ? { validate_after_calibration: shouldValidate } : {}) });
         validationDirectory = join(session, 'validation');
         if (!single) previewPath = null;
         if (quick) {
@@ -599,6 +604,9 @@ export function createWorkflows(options) {
             const serials = result.CAMERAS?.map((camera) => camera.SerialNumber);
             if (!serials || serials.length !== config.serial_numbers.length || config.serial_numbers.some((id) => !serials.includes(id)))
               throw new Error('Calibration output does not contain the configured cameras');
+            if (!single && result.CAMERAS.some((camera) => camera.Intrinsic?.length !== 9 || camera.Extrinsic?.length !== 16 ||
+                !Array.isArray(camera.Distortion) || [...camera.Intrinsic, ...camera.Extrinsic, ...camera.Distortion].some((value) => !Number.isFinite(value))))
+              throw new Error('Invalid multi-camera calibration output');
             if (single && result.CAMERAS.some((camera) => 'Extrinsic' in camera ||
                 camera.Intrinsic?.length !== 9 || camera.Distortion?.length !== distortionModels.get(distortionModel) ||
                 camera.distortion_model !== distortionModel ||
@@ -609,7 +617,11 @@ export function createWorkflows(options) {
             if (!single) pendingCalibration = candidate;
           } catch (error) { state.stages.calibrate = 'error'; throw error; }
         }
-        if (!single) await stage('validate', python, [validator, snapshot, validationDirectory, '--calibration-file', candidate], {}, state);
+        if (shouldValidate) await stage('validate', python, [validator, snapshot, validationDirectory, '--calibration-file', candidate], {}, state);
+        else if (!single) {
+          state.stages.validate = 'skipped';
+          append(state.logs, 'stdout', 'Validation skipped. The computed calibration is available in the 3D view and clipboard.');
+        }
         if (cancelled) throw new Error('Calibration cancelled');
         let intrinsicReport;
         if (single) {
@@ -625,7 +637,8 @@ export function createWorkflows(options) {
           latestSingleCalibration = candidate;
         }
         else { latestCalibration = candidate; if (!quick || pendingCalibration === candidate) pendingCalibration = null; calibrationPublishingAllowed = true; }
-        state.result = { success: true, error: '', resultAvailable: true };
+        state.result = { success: true, error: '', resultAvailable: single || shouldValidate,
+          ...(!single ? { validation: shouldValidate ? 'passed' : 'skipped' } : {}) };
         if (single) state.result.report = intrinsicReport;
       } catch (error) {
         if (quick) await invalidatePublishers(error.message);
@@ -692,7 +705,8 @@ export function createWorkflows(options) {
             logs: singleCalibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
         } else if (path === '/local-api/single-camera-calibration/run' && request.method === 'POST') {
           const values = await body(request);
-          json(response, 202, await startCalibration(false, values?.delaySeconds, true, values?.topic, values?.distortionModel));
+          json(response, 202, await startCalibration(false, { delaySeconds: values?.delaySeconds, single: true,
+            topic: values?.topic, distortionModel: values?.distortionModel }));
         } else if (path === '/local-api/single-camera-calibration/cancel' && request.method === 'POST') {
           if (pipelineMode === 'single') await cancelCalibration();
           json(response, 200, { running: false });
@@ -741,7 +755,8 @@ export function createWorkflows(options) {
             logs: calibration.logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)) });
         } else if ((path === '/local-api/calibration/run' || path === '/local-api/calibration/validate') && request.method === 'POST') {
           const values = await body(request);
-          json(response, 202, await startCalibration(path.endsWith('/validate'), values?.delaySeconds));
+          json(response, 202, await startCalibration(path.endsWith('/validate'), {
+            delaySeconds: values?.delaySeconds, validate: values?.validate }));
         } else if (path === '/local-api/calibration/cancel' && request.method === 'POST') {
           if (pipelineMode === 'multi') await cancelCalibration(); json(response, 200, { running: false });
         } else if (path === '/local-api/calibration/latest-json' && ['GET', 'HEAD'].includes(request.method)) {

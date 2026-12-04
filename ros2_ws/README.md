@@ -226,7 +226,11 @@ executable and its encoder/frame-rate settings have been removed.
    Use 3–999 sets.
 3. The original native `Multi_Camera_Calibration` runs on those images and a copy
    of the settings. No code in the `multi-camera-calib` submodule is modified.
-4. Keep the board visible for live validation. `check_calibration.py` receives a
+4. **Validate after calibration** is enabled by default. Turn it off when the
+   board cannot be visible to every camera at once. The browser remembers the
+   choice; the stage is marked **skipped** and the solve becomes the latest result
+   for the 3D viewer, clipboard, and enabled ROS calibration publishers.
+   With validation enabled, keep the board visible. `check_calibration.py` receives a
    new synchronized ROS image set, detects shared ChArUco corners, undistorts
    observations, triangulates them, and reprojects through each camera's full
    pose and lens distortion. At least four shared corners in all cameras are
@@ -234,13 +238,13 @@ executable and its encoder/frame-rate settings have been removed.
    circles. It also estimates the board pose independently in each camera and
    projects each estimate into every view as colored crosses, with a matching
    source-camera serial legend. Click a tile for its HD image and zoom controls.
-5. A candidate is published only after validation passes. The default mean
+5. With validation enabled, a candidate is published after validation passes. The default mean
    reprojection limit is **5 px**, configurable through
    `CALIBRATION_MAX_REPROJECTION_ERROR_PX`. The GUI shows the measured error.
 
 Every attempt has a new `data/calibration/<session>/` directory containing its
 settings snapshot, capture images/timestamps, candidate calibration, validation
-report, and annotated images. Captures live in `capture/images/`. PNG names are exactly
+report and annotated images when validation runs. Captures live in `capture/images/`. PNG names are exactly
 `cam<serial>-0001.png`, etc., as expected by the unchanged calibrator. The capture
 executable also implements the one-shot Record frame action via `--frame`.
 PNG pixel values are preserved exactly (RGB/BGR channel ordering is adapted for
@@ -299,9 +303,9 @@ the environment.
 
 Calibration results are stored directly in
 `data/calibration/<timestamp>/Calibration<width>x<height>.json`, alongside
-`settings.json`, `result.json`, `capture/`, `heatmaps/`, and `validation/`.
+`settings.json`, `result.json`, `capture/`, `heatmaps/`, and optional `validation/`.
 The native solver uses that timestamp directory as its `savedir`. Successful
-validation atomically updates `data/calibration/latest.json` to select the
+validation, or a successful solve with validation disabled, atomically updates `data/calibration/latest.json` to select the
 published result. Each attempt retains its own files; no shared `data/logs` copy
 or archive directory is needed. Failed attempts leave the published path intact.
 
@@ -346,12 +350,13 @@ The validation script can also run directly inside the container:
 | `POST /local-api/camera-stream/start` | Call camera acquisition SetBool service with `data: true` |
 | `POST /local-api/camera-stream/stop` | Call camera acquisition SetBool service with `data: false` |
 | `GET /local-api/config` | Read-only ROS and calibration configuration |
+| `GET /local-api/system/status` | Workstation CPU percentage, used/total RAM bytes, sample time; sampled every 3 seconds |
 | `GET /local-api/recorder/config` | Discovered topics, camera defaults, storage, timestamp/time zone |
 | `GET /local-api/recorder/status?after=<log-id>` | Recording state, progress, errors, logs |
 | `POST /local-api/recorder/start` | Start an MCAP ROS bag: `{saveDirectory, topics}`; omitted topics default to configured cameras |
 | `POST /local-api/recorder/stop` | Finalize and stop the ROS bag |
 | `POST /local-api/recorder/frame` | Save one synchronized PNG set: `{saveDirectory}` |
-| `POST /local-api/calibration/run` | Start capture → calibration → validation |
+| `POST /local-api/calibration/run` | Start capture → calibration → optional validation: `{delaySeconds, validate}`; `validate` defaults to `true` |
 | `POST /local-api/calibration/validate` | Validate the latest calibration with ROS images |
 | `POST /local-api/calibration/cancel` | Cancel the current calibration attempt |
 | `GET /local-api/calibration/status?after=<log-id>` | Stages, progress, result, logs |
@@ -459,7 +464,8 @@ docker compose up -d
 ## Publishing the latest camera transforms
 
 Set `PUBLISH_CALIBRATION_TF=true` in `.env` to start `mccs_calibration_tf` with the
-container. It publishes the latest validated camera poses on `/tf`, restarts
+container. It publishes the latest accepted camera poses (validated or explicitly
+computed with validation disabled) on `/tf`, restarts
 after a successful calibration or quick validation, and stops after a failed
 quick validation. The validation block persists across container restarts until
 a successful calibration or validation clears it. The default is disabled.

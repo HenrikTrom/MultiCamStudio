@@ -13,7 +13,7 @@
     "preview:demo": "vite preview --config vite.demo.config.ts --mode demo --host 127.0.0.1",
     "preview": "vite preview --host 0.0.0.0",
     "start": "node server/server.mjs",
-    "test": "node --experimental-strip-types --test tests/server.test.mjs tests/camera-control.test.mjs tests/workflows.test.mjs tests/timestamps.test.mjs tests/orbit.test.mjs"
+    "test": "node --experimental-strip-types --test tests/server.test.mjs tests/camera-control.test.mjs tests/workflows.test.mjs tests/timestamps.test.mjs tests/orbit.test.mjs tests/system-status.test.mjs"
   },
   "dependencies": {
     "ajv": "^8.17.1",

@@ -220,7 +220,7 @@ function Scene({ data, referenceSerial }: { data: CalibrationData; referenceSeri
   );
 }
 
-export default function Calibration3DDialog({ onClose }: { onClose: () => void }) {
+export default function Calibration3DDialog({ onClose, version }: { onClose: () => void; version?: number }) {
   const [data, setData] = useState<CalibrationData | null>(null);
   const [referenceSerial, setReferenceSerial] = useState("");
   const [selection, setSelection] = useState(0);
@@ -234,7 +234,8 @@ export default function Calibration3DDialog({ onClose }: { onClose: () => void }
 
   useEffect(() => {
     const controller = new AbortController();
-    apiFetch(latestCalibrationJsonUrl, { signal: controller.signal })
+    setError("");
+    apiFetch(latestCalibrationJsonUrl, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Could not load calibration (HTTP ${response.status})`);
         return response.json() as Promise<CalibrationData>;
@@ -251,7 +252,7 @@ export default function Calibration3DDialog({ onClose }: { onClose: () => void }
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load calibration");
       });
     return () => controller.abort();
-  }, []);
+  }, [version]);
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {

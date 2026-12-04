@@ -90,6 +90,19 @@ def main():
                         assert cameras['configured_cameras'] == 2
                         assert cameras['online_cameras'] == 0
                         assert all(camera['input_fps'] == camera['stream_fps'] == 0 for camera in cameras['cameras'])
+                    # The packaged service reports workstation usage even when
+                    # no ROS publishers are available. CPU needs two samples.
+                    usage_deadline = time.monotonic() + 6
+                    while True:
+                        with request('/local-api/system/status') as response:
+                            usage = json.load(response)
+                        assert usage['ramTotalBytes'] > 0, usage
+                        assert 0 <= usage['ramUsedBytes'] <= usage['ramTotalBytes'], usage
+                        if usage['cpuPercent'] is not None:
+                            assert 0 <= usage['cpuPercent'] <= 100, usage
+                            break
+                        assert time.monotonic() < usage_deadline, usage
+                        time.sleep(.1)
                     with request('/local-api/recorder/config', timeout=10) as response:
                         assert len(json.load(response)['cameras']) == 2
                     with request('/local-api/camera-stream/status') as response:

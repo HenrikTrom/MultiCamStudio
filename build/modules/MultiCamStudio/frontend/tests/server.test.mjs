@@ -75,6 +75,14 @@ console.log('Response: {"success":true,"message":"Camera acquisition changed"}')
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const get = async (path) => (await fetch(base + path)).json();
   const post = async (path) => fetch(base + path, { method: 'POST' });
+  const usageResponse = await fetch(base + '/local-api/system/status');
+  assert.equal(usageResponse.status, 200);
+  assert.match(usageResponse.headers.get('cache-control'), /no-store/);
+  const usage = await usageResponse.json();
+  assert.ok(usage.ramTotalBytes > 0);
+  assert.ok(usage.ramUsedBytes >= 0 && usage.ramUsedBytes <= usage.ramTotalBytes);
+  assert.ok(usage.cpuPercent === null || (usage.cpuPercent >= 0 && usage.cpuPercent <= 100));
+  assert.ok(Number.isFinite(usage.updatedAt));
   assert.match(await (await fetch(base)).text(), /MCCS GUI/);
   const asset = await fetch(base + '/assets/main.js');
   assert.match(asset.headers.get('content-type'), /javascript/);

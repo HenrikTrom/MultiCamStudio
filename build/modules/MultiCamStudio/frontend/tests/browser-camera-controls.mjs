@@ -68,6 +68,8 @@ try {
     })) },
     stages: { capture: 'pending', calibrate: 'pending', validate: 'pending' }, result: null, logs: [] });
   let calibration = idleCalibration();
+  const systemReads = [];
+  let systemCpu = 25;
   let calibrationStatusReads = 0;
   const calibrationData = { image_width: 640, image_height: 480, main_cam_serial: '101', CAMERAS: [
     { SerialNumber: '101', Intrinsic: [500, 0, 320, 0, 500, 240, 0, 0, 1],
@@ -92,6 +94,11 @@ try {
   await page.route('**/local-api/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path === '/local-api/system/status') {
+      systemReads.push(Date.now());
+      return route.fulfill({ json: { cpuPercent: systemCpu, ramUsedBytes: 8 * 2 ** 30,
+        ramTotalBytes: 32 * 2 ** 30, updatedAt: Date.now() } });
+    }
     if (path === '/local-api/camera-stream/status') return route.fulfill({ json: {
       streaming: true, busy, serviceAvailable, service: '/test/cameras', rosDomainId: '97',
       logs: logs.filter((entry) => entry.id > Number(url.searchParams.get('after') || 0)),
@@ -158,6 +165,13 @@ try {
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  const usage = page.getByLabel('Workstation usage', { exact: true });
+  await usage.getByText('25%', { exact: true }).first().waitFor();
+  systemCpu = 42;
+  await usage.getByText('42%', { exact: true }).waitFor({ timeout: 5000 });
+  assert.ok(systemReads.length >= 2);
+  assert.ok(systemReads[1] - systemReads[0] >= 2700 && systemReads[1] - systemReads[0] < 4500,
+    'Workstation usage refreshes every three seconds');
   const toggle = page.locator('.stream-controls button');
   const visualStyle = (locator) => locator.evaluate((element) => {
     const style = getComputedStyle(element);
@@ -313,11 +327,14 @@ try {
   const delay = page.getByLabel('Capture delay (seconds)', { exact: true });
   const countdown = page.getByRole('timer');
   const cancel = page.getByRole('button', { name: 'Cancel calibration', exact: true });
+  const validationOption = page.getByLabel('Validate after calibration', { exact: true });
+  assert.ok(await validationOption.isChecked(), 'Validation is enabled by default');
   assert.equal(await delay.inputValue(), '10');
   assert.equal(await countdown.count(), 0, 'Countdown is absent before Record and Calibrate');
   await run.click();
   await countdown.waitFor({ state: 'visible' });
-  assert.deepEqual(calibrationCalls.at(-1), { action: 'run', values: { delaySeconds: 10 } });
+  assert.deepEqual(calibrationCalls.at(-1), { action: 'run', values: { delaySeconds: 10, validate: true } });
+  assert.ok(await validationOption.isDisabled());
   assert.ok(await delay.isDisabled());
   assert.ok(await quick.isDisabled());
   assert.equal(await page.locator('.step').first().getByRole('timer').count(), 1);
@@ -360,6 +377,14 @@ try {
     await delay.fill(invalid);
     assert.ok(await run.isDisabled());
   }
+  await delay.fill('0');
+  await validationOption.uncheck();
+  await run.click();
+  assert.deepEqual(calibrationCalls.at(-1), { action: 'run', values: { delaySeconds: 0, validate: false } });
+  await cancel.click();
+  await navigate('Record');
+  await navigate('Multi Camera Calibration');
+  assert.equal(await validationOption.isChecked(), false, 'Validation preference survives tab changes');
 
   // Failed detection must show the duplicate marker images, with the right legend.
   calibration = { ...idleCalibration(), stages: { capture: 'pending', calibrate: 'pending', validate: 'error' },
@@ -490,6 +515,13 @@ try {
 
   // Both secure clipboard writes and the HTTP/denied-permission fallback copy
   // the exact JSON, report success only when it was copied, and restore focus.
+  calibration = { ...calibration, stages: { capture: 'success', calibrate: 'success', validate: 'skipped' },
+    result: { success: true, error: '', resultAvailable: false, validation: 'skipped', finishedAt: 10 } };
+  await page.getByText('Calibration computed. Validation skipped.', { exact: true }).waitFor();
+  assert.ok(await page.getByRole('button', { name: '3D view', exact: true }).isEnabled());
+  assert.ok(await page.getByRole('button', { name: 'Copy calibration', exact: true }).isEnabled());
+  assert.equal(await page.locator('.validation-preview img').count(), 0, 'Skipping validation has no stale preview');
+  await page.screenshot({ path: '/artifacts/mccs-validation-optional.png', fullPage: true });
   await page.evaluate(() => {
     window.__copiedText = '';
     window.__selectionCopies = [];
@@ -566,6 +598,13 @@ try {
       canvas.height === Math.floor(canvas.clientHeight * ratio) &&
       canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((value) => value !== 0);
   });
+  calibrationData.CAMERAS.push({ ...calibrationData.CAMERAS[0], SerialNumber: '303' });
+  calibration.result.finishedAt = 11;
+  const newCamera = page.locator('.camera-reference-tabs').getByRole('button', { name: '303', exact: true });
+  await newCamera.waitFor();
+  calibrationData.CAMERAS.pop();
+  calibration.result.finishedAt = 12;
+  await newCamera.waitFor({ state: 'hidden' });
   const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   const snapshot = () => scene.evaluate((canvas) => {
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
@@ -750,7 +789,7 @@ try {
   await assertThemeActions('light');
   await page.screenshot({ path: '/artifacts/mccs-record-actions-light.png', fullPage: true });
   assert.deepEqual(errors, []);
-  console.log('PASS: individual HD camera views, fullscreen zoom, left-drag panning and focus restoration; clipboard API and HTTP/permission fallbacks; calibration placeholder tabs; camera controls/countdown; mouse and touch 3D orbit; shared action styles in both themes');
+  console.log('PASS: optional validation, computed calibration clipboard/3D refresh, 3-second workstation usage; individual HD camera views, fullscreen zoom, clipboard fallbacks, camera controls/countdown, 3D orbit and action themes');
 } finally {
   clearTimeout(captureTimer);
   await browser.close();

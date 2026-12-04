@@ -36,6 +36,7 @@ if ldd /opt/mccs/ros2/lib/ros2_multicam_interface/calibration_tab_ros2_image_rec
   exit 1
 fi
 node --check /opt/mccs/web/server/server.mjs
+node --check /opt/mccs/web/server/system-status.mjs
 node --check /opt/mccs/web/server/network.mjs
 node --check /opt/mccs/web/server/camera-control.mjs
 node --check /opt/mccs/web/server/workflows.mjs

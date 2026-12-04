@@ -9,6 +9,7 @@ import { getRecorderStatus } from "./api/backend";
 import CameraPage from "./components/CameraPage";
 import SettingsModal from "./components/SettingsModal";
 import { CameraServiceProvider } from "./components/CameraService";
+import SystemUsage from "./components/SystemUsage";
 
 type Tab = "camera" | "calibration" | "hand-eye-calibration" | "single-camera-calibration" | "stereo-camera-calibration" | "color-calibration" | "robot-camera-calibration" | "record";
 
@@ -24,21 +25,22 @@ function StereoCameraIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "s
   </svg>;
 }
 
-function RobotCameraIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "size" | "strokeWidth">) {
-  return <svg width={size} height={size} viewBox="0 0 40 32" fill="none" stroke="currentColor" strokeWidth={strokeWidth} aria-hidden="true">
-    <Camera x={0} y={0} size={19} /><Camera x={4} y={6} size={19} />
-    <path d="M25 29h14M28 29v-5l-4-7 7-9M34 10l3 5-3 3M32 9l3-4 4 2" />
-    <circle cx="25" cy="17" r="3" /><circle cx="32" cy="8" r="3" />
+function RobotManipulatorIcon({ size = 18, strokeWidth = 1.8 }: Pick<LucideProps, "size" | "strokeWidth">) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth}
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 22h12M6 22v-3a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3" />
+    <circle cx="10" cy="14" r="2.5" /><circle cx="5" cy="5" r="2.5" />
+    <path d="m2.8 6.2 5 9m4.4-2.4-5-9M7 3.5h8v3H7M15 5h2l2 2M20 6l2 2v3M17 9v3l3 1" />
   </svg>;
 }
 
 const tabs = [
   { id: "camera" as const, label: "Streamer", icon: Radio },
   { id: "calibration" as const, label: "Multi Camera Calibration", icon: Aperture },
-  { id: "hand-eye-calibration" as const, label: "Hand-Eye Calibration", icon: Hand },
   { id: "single-camera-calibration" as const, label: "Single Camera Calibration", icon: Camera },
   { id: "stereo-camera-calibration" as const, label: "Stereo Camera Calibration", icon: StereoCameraIcon },
-  { id: "robot-camera-calibration" as const, label: "Robot-Camera Calibration", icon: RobotCameraIcon },
+  { id: "robot-camera-calibration" as const, label: "Robot-Camera Calibration", icon: RobotManipulatorIcon },
+  { id: "hand-eye-calibration" as const, label: "Hand-Eye Calibration", icon: Hand },
   { id: "color-calibration" as const, label: "Color Calibration", icon: Palette },
   { id: "record" as const, label: "Record", icon: CircleDot },
 ];
@@ -120,6 +122,7 @@ function Workspace() {
           {darkMode ? <Sun size={17} /> : <Moon size={17} />}
           <span>{darkMode ? "Light mode" : "Dark mode"}</span>
         </button>
+        {!demoMode && <SystemUsage />}
       </aside>
 
       <main className="main-content">

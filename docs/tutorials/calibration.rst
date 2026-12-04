@@ -148,7 +148,14 @@ Configured calibration previews share the streamer's image subscriptions.
 Inspect validation
 ------------------
 
-After solving, MCCS validates the result against new camera images. Compare the
+**Validate after calibration** is enabled by default. Uncheck it before recording
+when the board cannot be visible to every camera at once. The browser remembers
+the option. A successful solve then marks validation as **skipped** and updates
+**3D view** and **Copy calibration** to the computed result. This result remains
+available after restarting MCCS. **Quick validation** still performs the live
+check whenever the board can be seen by every camera.
+
+When validation is enabled, MCCS checks the result against new camera images. Compare the
 projected crosses with the detected corners in the validation preview and review
 the reported reprojection errors. Each camera tile shows board poses estimated
 from all cameras; cross colors identify the source camera in the legend. Click

@@ -119,8 +119,11 @@ at 10 Hz, below the Full-HD limit; they never read the original-resolution image
 
 - Input: `sensor_msgs/msg/Image`, **`encoding: rgb8`**, with positive even dimensions
   for YUV420 video. Padded rows are supported through `Image.step`.
-- Best-effort, volatile, depth-one subscriptions accept both best-effort and
-  reliable publishers. Other encodings and malformed buffers are rejected.
+- Volatile, depth-one preview subscriptions automatically request reliable
+  delivery when all publishers offer it, including publishers discovered after
+  startup. Mixed/best-effort offers use best effort. Set
+  `ROS_IMAGE_RELIABILITY=auto|reliable|best_effort` to choose the policy.
+  Other encodings and malformed buffers are rejected.
 - Each camera retains one latest input and one latest encoded fragment, with a
   30 Hz encoding ceiling. Slower publishers are not duplicated or accelerated.
 - Dimensions are learned from the first valid image. Restart the preview service
@@ -199,6 +202,12 @@ positive dimensions and share one resolution; padded rows and odd dimensions
 are supported. Missing cameras, invalid images, clock resets, resolution changes,
 or prolonged loss of matched sets fail the capture. `RECORD_START_TIMEOUT_SEC`
 defaults to 15 and `RECORD_STALL_TIMEOUT_SEC` to 5.
+If the queue byte budget fills, the matcher reserves a future exposure and
+holds one candidate per camera, avoiding eviction of matching headers during
+unequal delivery delays. It never replaces exposure stamps with receipt times.
+Failed manifests include the closest complete candidate's header spread and
+timestamps, last received header timestamps, and subscription reliability.
+`max_skew_ns=0` with `frames=0` is not evidence of synchronization.
 
 Frame capture can run while a ROS bag is recording. Calibration excludes both
 operations. Previews can remain running throughout. The former video recording
@@ -615,6 +624,20 @@ physical iPad check. Set `MCCS_TEST_STREAMER` to the path of
 These tests use synthetic ROS publishers and temporary data directories; they
 leave physical camera control and existing calibration outputs untouched:
 
+`test/test_image_reception.py` additionally simulates 5/10 Hz camera rigs with
+up to one second of unequal delivery lag and a deliberately small capture buffer.
+It checks exact exposure-header matching, seven-camera and high-resolution
+capture, shared JPEG previews without extra raw subscriptions, custom-topic
+previews, actual offline expiry, and rejection of incompatible timestamps.
+Mount the package (including its scripts), and use a separate ROS domain:
+
+```sh
+docker run --rm --network host -e ROS_DOMAIN_ID=187 \
+  -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
+  -v "$PWD/ros2_ws/src/ros2_multicam_interface:/tests:ro" \
+  mccs-ros2:jazzy /opt/mccs/python/bin/python3 /tests/test/test_image_reception.py
+```
+
 ```sh
 docker run --rm -e ROS_DOMAIN_ID=125 \
   -v "$PWD/ros2_ws/src/ros2_multicam_interface/test:/tests:ro" \
@@ -735,7 +758,12 @@ Full-resolution PNG capture and calibration are independent of all preview modes
 with at least one frame per camera and at most 32 per camera. A current capture set,
 image conversion buffers and DDS allocations need additional memory; the minimum
 complete image set can exceed a smaller configured budget. DDS subscription depth
-is one. Python validation uses the same queue-budget policy. Saving at 1 Hz reduces
+is two for capture and one for previews. Validation uses the same native recorder.
+Configured calibration live monitors poll cached 480 × 360 JPEG snapshots at
+`GET /api/cameras/<index>/snapshot`, sharing the streamer's existing raw input.
+The response includes original dimensions and image age; offline cameras return
+503. Custom topics outside the configured rig still need a separate subscriber.
+Saving at 1 Hz reduces
 output frequency but does not reduce source ROS traffic or guarantee PNG/disk
 throughput for eight 25 MP cameras.
 

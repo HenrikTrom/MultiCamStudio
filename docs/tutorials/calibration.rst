@@ -132,6 +132,18 @@ Use ``max_skew_ns`` and each saved set's ``skew_ns`` in
 ``frame_timestamps.jsonl`` to inspect actual capture synchronization. Zero means
 the saved camera images have identical header timestamps, even if some input
 images were discarded while finding complete sets.
+If ``frames`` is zero, ``max_skew_ns=0`` describes no saved sets and does not
+prove synchronization. ``closest_match_skew_ns`` and
+``closest_candidate_timestamps_ns`` describe the closest complete candidate
+observed during the attempt, or remain null/empty if none was observed.
+``last_source_timestamps_ns`` and ``subscription_reliability`` help distinguish
+missing delivery from incompatible header timestamps.
+
+The recorder matches offered ROS reliability automatically. If bounded history
+fills before all cameras deliver a matching exposure, it reserves a future
+exposure and holds one candidate per camera. This accommodates delivery lag
+without changing source timestamps or increasing the synchronization tolerance.
+Configured calibration previews share the streamer's image subscriptions.
 
 Inspect validation
 ------------------

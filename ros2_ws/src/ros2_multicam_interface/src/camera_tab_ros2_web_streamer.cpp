@@ -1,10 +1,12 @@
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 // Adapted from backend/src/fast_flir_web_streamer.cpp: same framed fMP4 transport.
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include "ros2_multicam_interface/preview_timeline.hpp"
 #include "ros2_multicam_interface/preview_view.hpp"
-#include "ros2_multicam_interface/topic_worker.hpp"
+#include "ros2_multicam_interface/image_subscription.hpp"
 #include <map>
 #include <cstring>
 #include <nlohmann/json.hpp>
@@ -174,7 +176,7 @@ bool send_text(int socket, const std::string& text) {
 }
 
 void respond(int socket, int status, const std::string& content_type,
-             const std::string& body) {
+             const std::string& body, const std::string& extra_headers = "") {
   const char* reason = status == 200 ? "OK" : status == 503 ? "Service Unavailable" : status == 400 ? "Bad Request" : "Not Found";
   std::ostringstream header;
   header << "HTTP/1.1 " << status << ' ' << reason
@@ -182,7 +184,7 @@ void respond(int socket, int status, const std::string& content_type,
          << "\r\nContent-Length: " << body.size()
          << "\r\nAccess-Control-Allow-Origin: *"
          << "\r\nCache-Control: no-store"
-         << "\r\nConnection: close\r\n\r\n";
+         << "\r\n" << extra_headers << "Connection: close\r\n\r\n";
   send_text(socket, header.str());
   send_text(socket, body);
 }
@@ -353,6 +355,36 @@ class Fmp4Channel {
                                                        : kDefaultBrowserCodec}};
   }
 
+  struct Snapshot {
+    std::vector<unsigned char> bytes;
+    int width{0}, height{0};
+    std::int64_t age_ms{0};
+  };
+  Snapshot snapshot() {
+    std::lock_guard<std::mutex> cache_lock(snapshot_mutex_);
+    Image::ConstSharedPtr image;
+    std::uint64_t sequence;
+    { std::lock_guard<std::mutex> lock(input_mutex_); image = latest_image_; sequence = image_sequence_; }
+    std::int64_t age;
+    { std::lock_guard<std::mutex> lock(stats_mutex_);
+      if (!image || !input_rate_.active(Clock::now())) throw std::runtime_error("Waiting for images");
+      age = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - input_rate_.last()).count(); }
+    if (snapshot_sequence_ != sequence) {
+      const double scale = std::min({1.0, 480.0 / image->width, 360.0 / image->height});
+      cv::Mat rgb(static_cast<int>(image->height), static_cast<int>(image->width), CV_8UC3,
+                  const_cast<std::uint8_t*>(image->data.data()), image->step), small, bgr;
+      cv::resize(rgb, small, cv::Size(std::max(1, static_cast<int>(std::round(image->width * scale))),
+                 std::max(1, static_cast<int>(std::round(image->height * scale)))), 0, 0, cv::INTER_AREA);
+      cv::cvtColor(small, bgr, cv::COLOR_RGB2BGR);
+      if (!cv::imencode(".jpg", bgr, snapshot_.bytes, {cv::IMWRITE_JPEG_QUALITY, 75}))
+        throw std::runtime_error("Could not encode calibration snapshot");
+      snapshot_.width = image->width; snapshot_.height = image->height;
+      snapshot_sequence_ = sequence;
+    }
+    snapshot_.age_ms = age;
+    return snapshot_;
+  }
+
   std::vector<std::uint8_t> initialization_segment() const {
     std::lock_guard<std::mutex> lock(fragment_mutex_);
     return initialization_segment_;
@@ -372,6 +404,9 @@ class Fmp4Channel {
   }
 
  private:
+  std::mutex snapshot_mutex_;
+  Snapshot snapshot_;
+  std::uint64_t snapshot_sequence_{0};
   static int write_muxed_bytes(void* opaque, AvioWriteByte* bytes, int size) {
     auto* self = static_cast<Fmp4Channel*>(opaque);
     self->muxed_bytes_.insert(self->muxed_bytes_.end(), bytes, bytes + size);
@@ -731,11 +766,8 @@ class RosCameraBank : public rclcpp::Node {
       auto topic = topic_template;
       topic.replace(serial_position, 8, id);
       topics_.push_back(std::move(topic));
-      // A depth-one best-effort subscription works with both best-effort and
-      // reliable image publishers without queuing stale preview frames.
-      topic_workers_.push_back(std::make_unique<mccs::TopicWorker>(*this));
-      subscriptions_.push_back(create_subscription<Image>(
-          topics_.back(), rclcpp::SensorDataQoS().keep_last(1),
+      // Retain one latest image; match the publisher's offered reliability.
+      inputs_.push_back(std::make_unique<mccs::ImageSubscription>(*this, topics_.back(),
           [this, index](Image::ConstSharedPtr image) {
             const std::uint64_t row_bytes = std::uint64_t(image->width) * 3;
             const std::uint64_t required = std::uint64_t(image->step) * image->height;
@@ -760,14 +792,14 @@ class RosCameraBank : public rclcpp::Node {
               return;
             }
             channels_[index]->submit(std::move(image));
-          }, topic_workers_.back()->options()));
+          }));
       spdlog::info("Camera {} subscribes to {} (sensor_msgs/msg/Image, rgb8)",
                    id, topics_.back());
     }
   }
 
   void start_processing() {
-    for (auto& worker : topic_workers_) worker->start([](const std::exception& error) {
+    for (auto& worker : inputs_) worker->start([](const std::exception& error) {
       spdlog::error("ROS image worker: {}", error.what());
       running.store(false);
     });
@@ -782,6 +814,7 @@ class RosCameraBank : public rclcpp::Node {
       auto camera = channels_[i]->metadata();
       online_count += camera["online"].get<bool>();
       streaming_count += camera["preview_active"].get<bool>();
+      camera["subscription_reliability"] = inputs_[i]->reliability_name();
       camera["publisher_count"] = count_publishers(topics_[i]);
       camera.update({{"id", camera_ids_[i]}, {"name", "Camera " + std::to_string(i + 1)},
                      {"topic", topics_[i]}, {"stream", "/api/cameras/" + std::to_string(i) + "/stream"},
@@ -799,9 +832,8 @@ class RosCameraBank : public rclcpp::Node {
   std::vector<std::string> topics_;
   std::vector<std::unique_ptr<Fmp4Channel>> channels_;
   std::vector<Clock::time_point> invalid_warning_times_;
-  std::vector<rclcpp::Subscription<Image>::SharedPtr> subscriptions_;
   // Destroy workers first, while subscriptions and their channel state exist.
-  std::vector<std::unique_ptr<mccs::TopicWorker>> topic_workers_;
+  std::vector<std::unique_ptr<mccs::ImageSubscription>> inputs_;
 };
 
 void put_u32_be(std::uint8_t* output, std::uint32_t value) {
@@ -1075,7 +1107,8 @@ void handle_client(int socket, RosCameraBank& cameras) {
   } else {
     const std::string prefix = "/api/cameras/";
     const bool roi_update = method == "POST" && path.size() >= 4 && path.substr(path.size() - 4) == "/roi";
-    const std::string suffix = roi_update ? "/roi" : "/stream";
+    const bool snapshot_request = method == "GET" && path.size() >= 9 && path.substr(path.size() - 9) == "/snapshot";
+    const std::string suffix = snapshot_request ? "/snapshot" : roi_update ? "/roi" : "/stream";
     if ((method == "GET" || roi_update) && path.size() > prefix.size() + suffix.size() &&
         path.compare(0, prefix.size(), prefix) == 0 &&
         path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0) {
@@ -1086,7 +1119,12 @@ void handle_client(int socket, RosCameraBank& cameras) {
             [](unsigned char c) { return std::isdigit(c); })) throw std::invalid_argument("index");
         const std::size_t index = std::stoul(number);
         if (index < cameras.size()) {
-          if (roi_update) {
+          if (snapshot_request) {
+            const auto snapshot = cameras.channel(index).snapshot();
+            respond(socket, 200, "image/jpeg", std::string(snapshot.bytes.begin(), snapshot.bytes.end()),
+              "X-Image-Width: " + std::to_string(snapshot.width) + "\r\nX-Image-Height: " + std::to_string(snapshot.height) +
+              "\r\nX-Image-Age-Ms: " + std::to_string(snapshot.age_ms) + "\r\n");
+          } else if (roi_update) {
             const bool found = cameras.channel(index).update_detail(viewer_session(query), detail_view(query));
             respond(socket, found ? 200 : 404, "application/json", found ? "{\"updated\":true}" : "{\"error\":\"Detail session not found\"}");
           } else if (query.count("view") && query.at("view") == "detail") {
@@ -1106,7 +1144,7 @@ void handle_client(int socket, RosCameraBank& cameras) {
                   "{\"error\":\"camera not found\"}");
         }
       } catch (const std::exception& error) {
-        respond(socket, std::string(error.what()) == "index" ? 404 : 400,
+        respond(socket, std::string(error.what()) == "Waiting for images" ? 503 : std::string(error.what()) == "index" ? 404 : 400,
                 "application/json", Json({{"error", error.what()}}).dump());
       }
     } else {
@@ -1192,6 +1230,7 @@ int check_encoder(const std::string& encoder, int width, int height, int count) 
 }  // namespace
 
 int main(int argc, char** argv) {
+  cv::setNumThreads(1);
   spdlog::set_level(spdlog::level::info);
   av_log_set_level(AV_LOG_WARNING);
   if (argc > 1 && std::string(argv[1]) == "--help") {

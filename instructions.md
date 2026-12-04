@@ -231,6 +231,9 @@ workflows remain under construction. Only image topics appear in the menus.
 Previews are at most 480 × 360 and
 update at up to 2.5 Hz without a video encoder. Only the displayed tiles are
 cropped; the recorded PNGs preserve the original image.
+Configured camera topics reuse JPEG snapshots from the native streamer, so
+opening calibration views adds no full-resolution ROS subscriptions. Other
+selected image topics use their own subscription.
 
 **Heatmap overlay** overlays accumulated recorded corner coverage on live images.
 **Heatmaps** shows coverage alone. Detections come from the recorded PNGs and
@@ -258,6 +261,23 @@ headers, startup unmatched headers (a subset), queue overflow, and duplicate
 headers. Intentional capture spacing is reported separately in
 `capture_interval_skipped_frames`. Check `max_skew_ns` and saved `skew_ns` values
 for actual alignment; zero means identical source timestamps for the saved set.
+If `frames` is zero, `max_skew_ns=0` does not prove synchronization: no set was
+saved. Failed attempts include `closest_match_skew_ns` and
+`closest_candidate_timestamps_ns` when a complete candidate was observed,
+`last_source_timestamps_ns`, and the selected `subscription_reliability`.
+
+Image subscriptions automatically match reliable publishers, including those
+discovered after startup, and use best effort for mixed/best-effort publishers.
+`ROS_IMAGE_RELIABILITY=auto` is the default; `reliable` and `best_effort` override
+it. When the recorder's bounded history fills, it reserves a future exposure
+across all cameras instead of continually evicting images ahead of a delayed
+camera. Header timestamps still have to fall within the configured tolerance.
+
+Camera exposure synchronization and host delivery timing are different. For
+the reported Basler interface, enable Timestamp chunks and restart its node so
+`header.stamp` contains PTP-synchronized exposure timestamps. Host receipt stamps
+can differ by more than 5 ms even for synchronized exposures. All cameras in a
+capture must use compatible clocks; increasing tolerance cannot establish that.
 
 If a full solve succeeds but validation acquisition fails before a calibration
 is published, **Quick validation** can retry that solved candidate without

@@ -433,7 +433,11 @@ export function createWorkflows(options) {
     settings: async (mode, topics) => {
       const config = await readConfig();
       const cameras = cameraTopics(config);
-      if (mode === 'calibration') return { ...config, image_topics: cameras.map((camera) => camera.topic) };
+      const snapshotBase = `http://127.0.0.1:${options.streamerPort ?? process.env.STREAMER_PORT ?? 8080}`;
+      const previewUrl = (topic) => { const index = cameras.findIndex((camera) => camera.topic === topic);
+        return index < 0 ? null : `${snapshotBase}/api/cameras/${index}/snapshot`; };
+      if (mode === 'calibration') return { ...config, image_topics: cameras.map((camera) => camera.topic),
+        preview_urls: cameras.map((camera) => previewUrl(camera.topic)) };
       const maximum = mode === 'stereo-camera-calibration' ? 2 : 1;
       if (!topics.length || topics.length > maximum || new Set(topics).size !== topics.length || topics.some((topic) =>
           typeof topic !== 'string' || topic.length > 255 || !/^\/[A-Za-z_][A-Za-z0-9_]*(\/[A-Za-z_][A-Za-z0-9_]*)*$/.test(topic)))
@@ -449,7 +453,7 @@ export function createWorkflows(options) {
         }
         serials.push(configured?.serial ?? ('topic_' + createHash('sha256').update(topic).digest('hex').slice(0, 16)));
       }
-      return { ...config, serial_numbers: serials, image_topics: topics };
+      return { ...config, serial_numbers: serials, image_topics: topics, preview_urls: topics.map(previewUrl) };
 
     },
   });

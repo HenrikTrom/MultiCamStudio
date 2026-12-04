@@ -1,5 +1,5 @@
 #include "ros2_multicam_interface/synchronized_recorder.hpp"
-#include "ros2_multicam_interface/topic_worker.hpp"
+#include "ros2_multicam_interface/image_subscription.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <iomanip>
@@ -110,24 +110,27 @@ class Recorder : public rclcpp::Node {
       topic.replace(position, 8, ids_[index]);
       if (!selected_topics.empty()) topic = selected_topics[index];
       topics_.push_back(topic);
-      topic_workers_.push_back(std::make_unique<TopicWorker>(*this));
-      subscriptions_.push_back(create_subscription<Image>(topic, rclcpp::SensorDataQoS().keep_last(1),
-          [this, index](Image::ConstSharedPtr image) { receive(index, std::move(image)); },
-          topic_workers_.back()->options()));
+      inputs_.push_back(std::make_unique<ImageSubscription>(*this, topic,
+          [this, index](Image::ConstSharedPtr image) { receive(index, std::move(image)); }, 2));
     }
   }
   void start_processing() {
-    for (auto& worker : topic_workers_) worker->start([this](const std::exception& error) {
+    for (auto& worker : inputs_) worker->start([this](const std::exception& error) {
       std::lock_guard<std::mutex> lock(mutex_);
       if (error_.empty()) error_ = std::string("ROS image worker: ") + error.what();
     });
   }
   Json metadata(std::uint64_t frames, const std::string& status, const std::string& error = "") {
     std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> policies;
+    for (const auto& input : inputs_) policies.push_back(input->reliability_name());
     return {{"version", 2}, {"status", status}, {"error", error}, {"serial_numbers", ids_},
       {"topics", topics_}, {"width", width_}, {"height", height_},
       {"frames", frames}, {"target_frames", max_frames_}, {"max_skew_ns", max_skew_ns_.load()}, {"sync_tolerance_ns", tolerance_ns_}, {"dropped_frames", dropped_},
-      {"received_frames", received_},
+      {"received_frames", received_}, {"subscription_reliability", policies}, {"last_source_timestamps_ns", last_stamps_},
+      {"closest_match_skew_ns", closest_skew_ == std::numeric_limits<std::int64_t>::max() ? Json(nullptr) : Json(closest_skew_)},
+      {"closest_candidate_timestamps_ns", closest_stamps_},
+      {"synchronization_strategy", reserved_mode_ ? "reserved_future_set" : "queued_headers"},
       {"frame_discard_reasons", {{"unmatched_timestamps", unmatched_}, {"unmatched_before_first_capture", startup_unmatched_},
                                 {"queue_overflow", overflow_}, {"duplicate_timestamps", duplicates_}}},
       {"capture_interval_skipped_frames", interval_skipped_}, {"unused_buffered_frames", unused_},
@@ -165,10 +168,16 @@ class Recorder : public rclcpp::Node {
               if (time < low) { low = time; oldest = i; }
               high = std::max(high, time);
             }
+            if (high - low < closest_skew_) {
+              closest_skew_ = high - low; closest_stamps_.clear();
+              for (const auto& queue : queues_) closest_stamps_.push_back(stamp(*queue.front()));
+            }
             if (high - low <= tolerance_ns_) {
               for (auto& queue : queues_) { batch.push_back(queue.front()); queue.pop_front(); }
+              if (reserved_mode_) reserve_future_set();
               break;
             }
+            if (reserved_mode_) { reserve_future_set(); break; }
             queues_[oldest].pop_front();
             ++dropped_[oldest]; ++unmatched_[oldest];
             if (!frames) ++startup_unmatched_[oldest];
@@ -177,10 +186,15 @@ class Recorder : public rclcpp::Node {
         const auto now = Clock::now();
         if (batch.empty()) {
           const auto limit = frames ? stall_timeout_ : start_timeout_;
-          if (std::chrono::duration<double>(now - (frames ? last_match : begun)).count() > limit)
+          if (std::chrono::duration<double>(now - (frames ? last_match : begun)).count() > limit) {
+            const auto diagnostics = metadata(frames, "failed");
             throw std::runtime_error("Timed out waiting for synchronized RGB8 images from all cameras; " +
-                metadata(frames, "failed").at("frame_discard_reasons").dump() + "; received_frames=" +
-                metadata(frames, "failed").at("received_frames").dump() + "; tolerance_ns=" + std::to_string(tolerance_ns_));
+                diagnostics.at("frame_discard_reasons").dump() + "; received_frames=" +
+                diagnostics.at("received_frames").dump() + "; tolerance_ns=" + std::to_string(tolerance_ns_) +
+                "; closest_match_skew_ns=" + diagnostics.at("closest_match_skew_ns").dump() +
+                "; closest_candidate_timestamps_ns=" + diagnostics.at("closest_candidate_timestamps_ns").dump() +
+                "; subscription_reliability=" + diagnostics.at("subscription_reliability").dump());
+          }
           std::this_thread::sleep_for(1ms);
           continue;
         }
@@ -210,6 +224,7 @@ class Recorder : public rclcpp::Node {
         if (frames + 1 >= max_frames_) stop_receivers();
         max_skew_ns_.store(std::max(max_skew_ns_.load(), high - *std::min_element(stamps.begin(), stamps.end())));
         if (!frames) {
+          captured_any_.store(true);
           destination->open(ids_);
           event({{"event", "ready"}, {"width", width_}, {"height", height_}, {"cameras", ids_.size()},
                  {"capture_format", "png"}});
@@ -256,8 +271,20 @@ class Recorder : public rclcpp::Node {
         queues_[index].clear();
       }
     }
-    for (auto& worker : topic_workers_) worker->stop();
-    subscriptions_.clear();
+    for (auto& worker : inputs_) worker->stop();
+  }
+  // Called with mutex_ held. Coordinate a future exposure when the byte budget
+  // cannot retain the full inter-camera delivery lag. Every camera holds one
+  // candidate for the same target, rather than independently chasing newer heads.
+  void reserve_future_set() {
+    reserved_mode_ = true;
+    reserved_stamp_ = 0;
+    reserved_floor_ = *std::max_element(last_stamps_.begin(), last_stamps_.end()) + tolerance_ns_ + 1;
+    for (std::size_t index = 0; index < queues_.size(); ++index) {
+      dropped_[index] += queues_[index].size();
+      overflow_[index] += queues_[index].size();
+      queues_[index].clear();
+    }
   }
   void receive(std::size_t index, Image::ConstSharedPtr image) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -281,15 +308,27 @@ class Recorder : public rclcpp::Node {
     if (time < last_stamps_[index]) { fail("ROS image timestamps moved backwards"); return; }
     if (time == last_stamps_[index]) { ++dropped_[index]; ++duplicates_[index]; return; }
     last_stamps_[index] = time;
+    if (reserved_mode_) {
+      if (!reserved_stamp_ && time >= reserved_floor_) reserved_stamp_ = time;
+      if (!reserved_stamp_ || time < reserved_stamp_ - tolerance_ns_) {
+        ++dropped_[index]; ++unmatched_[index];
+        if (!captured_any_.load()) ++startup_unmatched_[index];
+        return;
+      }
+      if (!queues_[index].empty()) { ++dropped_[index]; ++overflow_[index]; return; }
+      queues_[index].push_back(std::move(image));
+      return;
+    }
     // At least one frame per camera is necessary to form a synchronized set.
     // Additional history shares one byte budget across the rig, rather than
     // retaining up to 19.7 GB for eight 5064-square RGB8 cameras.
     std::uint64_t queued_bytes = 0;
     for (const auto& queued : queues_[index]) queued_bytes += queued->data.size();
-    while (!queues_[index].empty() && (queues_[index].size() >= 32 ||
-           queued_bytes + image->data.size() > buffer_bytes_ / ids_.size())) {
-      queued_bytes -= queues_[index].front()->data.size();
-      queues_[index].pop_front(); ++dropped_[index]; ++overflow_[index];
+    if (!queues_[index].empty() && (queues_[index].size() >= 32 ||
+        queued_bytes + image->data.size() > buffer_bytes_ / ids_.size())) {
+      reserve_future_set();
+      ++dropped_[index]; ++overflow_[index];
+      return;
     }
     queues_[index].push_back(std::move(image));
   }
@@ -300,12 +339,15 @@ class Recorder : public rclcpp::Node {
   std::vector<std::string> ids_, topics_;
   std::vector<std::deque<Image::ConstSharedPtr>> queues_;
   std::vector<std::uint64_t> dropped_, received_, unmatched_, startup_unmatched_, overflow_, duplicates_, interval_skipped_, unused_;
-  bool accepting_images_{true};
+  bool accepting_images_{true}, reserved_mode_{false};
+  std::atomic<bool> captured_any_{false};
+  std::int64_t reserved_floor_{0}, reserved_stamp_{0};
   std::vector<std::int64_t> last_stamps_;
-  std::vector<rclcpp::Subscription<Image>::SharedPtr> subscriptions_;
   std::mutex mutex_;
   std::string error_;
   int width_{0}, height_{0};
+  std::int64_t closest_skew_{std::numeric_limits<std::int64_t>::max()};
+  std::vector<std::int64_t> closest_stamps_;
   std::int64_t tolerance_ns_{5000000};
   std::uint64_t max_frames_{0};
   std::atomic<std::int64_t> max_skew_ns_{0};
@@ -313,7 +355,7 @@ class Recorder : public rclcpp::Node {
   std::uint64_t buffer_bytes_{0};
   double start_timeout_{15}, stall_timeout_{5};
   // Join intake before releasing queues, synchronization state or subscriptions.
-  std::vector<std::unique_ptr<TopicWorker>> topic_workers_;
+  std::vector<std::unique_ptr<ImageSubscription>> inputs_;
 };
 } // namespace
 

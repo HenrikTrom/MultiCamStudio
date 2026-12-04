@@ -2,10 +2,12 @@
 """Low-resolution calibration previews and incremental coverage of recorded PNGs."""
 import argparse
 import json
+import os
 from pathlib import Path
 import signal
 import time
 import threading
+from urllib.request import urlopen
 
 import cv2
 import numpy as np
@@ -77,11 +79,15 @@ def main():
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
     tracker = RecordedCoverage(settings)
+    sources = settings.get('preview_urls', [None] * len(serials))
     import rclpy
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from sensor_msgs.msg import Image
-    rclpy.init()
-    node = rclpy.create_node('mccs_calibration_live')
+    custom = [(serial, topic) for serial, topic, source in zip(serials, topics, sources) if source is None]
+    node = None
+    if custom:
+        rclpy.init()
+        node = rclpy.create_node('mccs_calibration_live')
     stop = False
     last = {}
     received = {}
@@ -113,9 +119,56 @@ def main():
         temporary.replace(output / f'cam{serial}.jpg')
         received[serial] = {'width': message.width, 'height': message.height, 'receivedAt': time.time(), 'error': ''}
 
-    subscriptions = [node.create_subscription(Image, topic,
-        lambda message, serial=serial: receive(serial, message), QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
-        for serial, topic in zip(serials, topics)]
+    subscriptions = {}
+    policy = os.getenv('ROS_IMAGE_RELIABILITY', 'auto') or 'auto'
+    if policy not in ('auto', 'reliable', 'best_effort'):
+        raise ValueError('ROS_IMAGE_RELIABILITY must be auto, reliable or best_effort')
+
+    def refresh_subscriptions():
+        for serial, topic in custom:
+            offers = node.get_publishers_info_by_topic(topic)
+            if policy == 'auto' and not offers:
+                continue
+            reliable = policy == 'reliable' or (policy == 'auto' and bool(offers) and
+                       all(offer.qos_profile.reliability == ReliabilityPolicy.RELIABLE for offer in offers))
+            previous = subscriptions.get(serial)
+            if previous and previous[0] == reliable:
+                continue
+            if previous:
+                node.destroy_subscription(previous[1])
+            subscription = node.create_subscription(Image, topic,
+                lambda message, serial=serial: receive(serial, message), QoSProfile(depth=1,
+                    reliability=ReliabilityPolicy.RELIABLE if reliable else ReliabilityPolicy.BEST_EFFORT))
+            subscriptions[serial] = (reliable, subscription)
+
+    if custom:
+        refresh_subscriptions()
+        subscription_timer = node.create_timer(0.5, refresh_subscriptions)
+
+    def fetch_preview(serial, source):
+        # Reuse the native streamer's single full-resolution subscription. Polling
+        # a JPEG never adds another raw-image DDS reader to the configured rig.
+        while not stop:
+            begun = time.monotonic()
+            try:
+                with urlopen(source, timeout=1) as response:
+                    data = response.read()
+                    width, height = int(response.headers['X-Image-Width']), int(response.headers['X-Image-Height'])
+                    age = float(response.headers['X-Image-Age-Ms']) / 1000
+                temporary = output / f'cam{serial}.tmp.jpg'
+                temporary.write_bytes(data)
+                temporary.replace(output / f'cam{serial}.jpg')
+                received[serial] = {'width': width, 'height': height, 'receivedAt': time.time() - age, 'error': ''}
+            except Exception as reason:
+                previous = received.get(serial, {})
+                received[serial] = {**previous, 'error': f'Live preview unavailable: {reason}'}
+            time.sleep(max(0.01, 0.4 - (time.monotonic() - begun)))
+
+    preview_threads = [threading.Thread(target=fetch_preview, args=(serial, source), daemon=True)
+                       for serial, source in zip(serials, sources) if source is not None]
+    for thread in preview_threads:
+        thread.start()
+    offline_timeout = float(os.getenv('STREAMER_TIMEOUT_SEC', '3'))
     coverage_snapshot = {'images': None, 'cameras': {}, 'error': ''}
 
     def analyze():
@@ -136,8 +189,11 @@ def main():
     analyzer.start()
     next_update = 0
     try:
-        while not stop and rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.02)
+        while not stop and (node is None or rclpy.ok()):
+            if node is not None:
+                rclpy.spin_once(node, timeout_sec=0.02)
+            else:
+                time.sleep(0.02)
             if time.monotonic() < next_update:
                 continue
             next_update = time.monotonic() + 0.4
@@ -146,14 +202,17 @@ def main():
             for serial, topic in zip(serials, topics):
                 current = received.get(serial, {})
                 cameras.append({'serial': serial, 'topic': topic, **current,
-                    'online': time.time() - current.get('receivedAt', 0) < 2,
+                    'online': time.time() - current.get('receivedAt', 0) < offline_timeout,
                     'coverage': coverage_state['cameras'].get(serial)})
             atomic_json(output / 'summary.json', {'cameras': cameras, 'error': coverage_state['error'], 'images': coverage_state['images']})
     finally:
         stop = True
         analyzer.join(timeout=2)
-        node.destroy_node()
-        rclpy.shutdown()
+        for thread in preview_threads:
+            thread.join(timeout=2)
+        if node is not None:
+            node.destroy_node()
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

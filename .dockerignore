@@ -41,5 +41,4 @@ build/modules/multi-camera-calib/build/
 !ros2_ws/src/ros2_multicam_interface/scripts/
 !ros2_ws/src/ros2_multicam_interface/scripts/**
 !ros2_ws/src/ros2_multicam_interface/test/
-!ros2_ws/src/ros2_multicam_interface/test/test_preview_timeline.cpp
-!ros2_ws/src/ros2_multicam_interface/test/test_topic_worker.cpp
+!ros2_ws/src/ros2_multicam_interface/test/test_*.cpp

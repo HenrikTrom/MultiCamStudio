@@ -24,6 +24,7 @@ services:
       RMW_IMPLEMENTATION: ${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
       # UDP also works with publishers in containers using private IPC namespaces.
       FASTDDS_BUILTIN_TRANSPORTS: ${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
+      ROS_IMAGE_RELIABILITY: ${ROS_IMAGE_RELIABILITY:-auto}
       ROS_IMAGE_TOPIC_TEMPLATE: ${ROS_IMAGE_TOPIC_TEMPLATE:-}
       ROS_CAMERA_CONTROL_SERVICE: ${ROS_CAMERA_CONTROL_SERVICE:-/camera/start_stop}
       CAMERA_CALIBRATION_FILE: /home/docker/workspace/cfg/CameraCalibrationSettings.json

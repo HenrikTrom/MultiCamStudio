@@ -672,13 +672,13 @@ test('live calibration previews select topics, reuse workers, isolate sessions a
     const config=JSON.parse(readFileSync(process.argv[2]));const dir=process.argv[3];
     for(const serial of config.serial_numbers)writeFileSync(dir+'/cam'+serial+'.jpg','JPEG preview');
     setInterval(()=>{let images=null;try{images=JSON.parse(readFileSync(dir+'/control.json')).images}catch{}
-      const cameras=config.serial_numbers.map((serial,i)=>({serial,topic:config.image_topics[i],online:true,receivedAt:123,
+      const cameras=config.serial_numbers.map((serial,i)=>({serial,topic:config.image_topics[i],previewSource:config.preview_urls[i],online:true,receivedAt:123,
         coverage:{frames:2,gridCounts:[[1,0],[0,2]],width:640,height:480}}));
       writeFileSync(dir+'/summary.tmp.json',JSON.stringify({cameras,images}));renameSync(dir+'/summary.tmp.json',dir+'/summary.json');
     },20);process.on('SIGTERM',()=>process.exit(0));`);
   const multiGuide = join(root,'multi.gif'), singleGuide = join(root,'single.gif');
   await writeFile(multiGuide,'multi guide'); await writeFile(singleGuide,'single guide');
-  const workflows = createWorkflows({config,dataRoot:root,python:process.execPath,liveScript:script,multiGuide,singleGuide,
+  const workflows = createWorkflows({config,dataRoot:root,python:process.execPath,liveScript:script,multiGuide,singleGuide,streamerPort:8456,
     publishCalibrationTf:false,publishCalibrationCameraInfo:false,
     topicDiscovery:async()=>[{name:'/external/rgb',types:['sensor_msgs/msg/Image']}]});
   const server=createHttpServer(async(req,res)=>{const url=new URL(req.url,'http://localhost');
@@ -692,6 +692,9 @@ test('live calibration previews select topics, reuse workers, isolate sessions a
   const end=Date.now()+5000;
   while(!first.cameras[0].imageUrl){assert.ok(Date.now()<end);await pause(30);first=await get(path);}
   assert.equal(first.cameras.length,2);
+  const settingsFor=async(worker)=>JSON.parse(await readFile(join(root,'.session-settings','live-'+worker,'settings.json')));
+  const liveSettings=await settingsFor(first.worker);
+  assert.deepEqual(liveSettings.preview_urls,[0,1].map(i=>`http://127.0.0.1:8456/api/cameras/${i}/snapshot`));
   assert.equal((await get(path)).worker,first.worker);
   assert.equal((await fetch(base+first.cameras[0].imageUrl)).status,200);
   assert.equal((await fetch(base+first.cameras[0].imageUrl.replace(first.worker,'wrong'))).status,404);
@@ -699,10 +702,12 @@ test('live calibration previews select topics, reuse workers, isolate sessions a
   const selected=await get(single+encodeURIComponent('/external/rgb'));
   assert.equal(selected.cameras.length,1);
   assert.equal(selected.cameras[0].topic,'/external/rgb');
+  assert.deepEqual((await settingsFor(selected.worker)).preview_urls,[null]);
   assert.notEqual(selected.worker,first.worker);
   const changed=await get(single+encodeURIComponent('/grasshopper/camera_101/image_raw'));
   assert.notEqual(changed.worker,selected.worker);
   assert.equal(changed.cameras[0].serial,'101');
+  assert.deepEqual((await settingsFor(changed.worker)).preview_urls,['http://127.0.0.1:8456/api/cameras/0/snapshot']);
   assert.equal((await fetch(base+single+encodeURIComponent('/imu'))).status,400);
   const hand='/local-api/hand-eye-calibration/live?topic='+encodeURIComponent('/external/rgb');
   const handView=await get(hand);
@@ -715,6 +720,7 @@ test('live calibration previews select topics, reuse workers, isolate sessions a
   const stereoQuery=new URLSearchParams([['topic','/grasshopper/camera_101/image_raw'],['topic','/external/rgb']]);
   const pair=await get(stereo+stereoQuery);
   assert.deepEqual(pair.cameras.map(camera=>camera.topic),['/grasshopper/camera_101/image_raw','/external/rgb']);
+  assert.deepEqual((await settingsFor(pair.worker)).preview_urls,['http://127.0.0.1:8456/api/cameras/0/snapshot',null]);
   assert.equal(pair.session,null);
   assert.notEqual(pair.cameras[0].serial,pair.cameras[1].serial);
   assert.equal((await get(stereo+stereoQuery)).worker,pair.worker);
